@@ -172,16 +172,16 @@ async function signedUpload(path) {
 }
 
 async function signedDownload(path, expiresIn = 7200, downloadName = '') {
-  const body = { expiresIn };
-  if (downloadName) body.download = downloadName;
   const res = await storageFetch(`object/sign/${SB_BUCKET}/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ expiresIn }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data || !data.signedURL) return '';
-  return `${SB_URL}/storage/v1${data.signedURL}`;
+  // Supabase는 download를 본문이 아니라 서명 URL의 쿼리로 받는다(붙이면 Content-Disposition: attachment).
+  const suffix = downloadName ? `&download=${encodeURIComponent(downloadName)}` : '';
+  return `${SB_URL}/storage/v1${data.signedURL}${suffix}`;
 }
 
 async function storageHead(path) {

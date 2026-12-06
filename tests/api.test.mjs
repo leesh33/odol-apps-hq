@@ -277,6 +277,15 @@ try {
   assert.equal(mediaBot.status, 302);
   ok('비서 키로도 첨부 읽기');
 
+  const dlRes = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent(attFile)}&dl=${encodeURIComponent('검증 사진.png')}&token=${encodeURIComponent(ownerToken)}`, { redirect: 'manual' });
+  assert.equal(dlRes.status, 302);
+  const dlLoc = dlRes.headers.get('location') || '';
+  assert.ok(dlLoc.includes('download='), dlLoc);
+  const dlFile = await fetch(dlLoc);
+  assert.equal(dlFile.status, 200);
+  assert.match(dlFile.headers.get('content-disposition') || '', /attachment/);
+  ok('첨부 저장(dl) — Content-Disposition attachment');
+
   const badPath = await call(`/api/rooms/${roomId}/messages`, {
     method: 'POST', token: ownerToken,
     body: { text: 'x', attachments: [{ path: `rooms/00000000-0000-0000-0000-000000000000/${attFile}` }] },
