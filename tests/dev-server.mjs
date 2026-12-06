@@ -22,6 +22,8 @@ const handlers = {
   'spaces-id-rooms': require(path.join(root, 'api/spaces/[id]/rooms.js')),
   'room': require(path.join(root, 'api/rooms/[id]/index.js')),
   'messages': require(path.join(root, 'api/rooms/[id]/messages.js')),
+  'upload': require(path.join(root, 'api/rooms/[id]/upload.js')),
+  'media': require(path.join(root, 'api/rooms/[id]/media.js')),
   'participants': require(path.join(root, 'api/rooms/[id]/participants.js')),
 };
 
@@ -35,11 +37,17 @@ const types = {
 
 function readBody(req) {
   return new Promise((resolve) => {
-    let raw = '';
-    req.on('data', (chunk) => { raw += chunk; });
+    const chunks = [];
+    req.on('data', (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); });
     req.on('end', () => {
-      if (!raw) return resolve(undefined);
-      try { resolve(JSON.parse(raw)); } catch { resolve(raw); }
+      const raw = Buffer.concat(chunks);
+      if (!raw.length) return resolve(undefined);
+      const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (type === 'application/json' || type === 'text/plain' || type === '') {
+        const text = raw.toString('utf8');
+        try { return resolve(JSON.parse(text)); } catch { return resolve(text); }
+      }
+      return resolve(raw);
     });
   });
 }
@@ -52,6 +60,8 @@ function match(pathname) {
   if (parts[0] === 'spaces' && parts.length === 1) return { handler: handlers.spaces, query: {} };
   if (parts[0] === 'rooms' && parts.length === 2) return { handler: handlers.room, query: { id: parts[1] } };
   if (parts[0] === 'rooms' && parts[2] === 'messages') return { handler: handlers.messages, query: { id: parts[1] } };
+  if (parts[0] === 'rooms' && parts[2] === 'upload') return { handler: handlers.upload, query: { id: parts[1] } };
+  if (parts[0] === 'rooms' && parts[2] === 'media') return { handler: handlers.media, query: { id: parts[1] } };
   if (parts[0] === 'rooms' && parts[2] === 'participants') return { handler: handlers.participants, query: { id: parts[1] } };
   return null;
 }

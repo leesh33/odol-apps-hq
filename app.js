@@ -9,6 +9,8 @@
   const LS_GUEST = 'hq.guest.v1';
   const LS_THEME = 'hq.theme.v1';
   const POLL_MS = 4000;
+  const MAX_FILES = 5;
+  const MAX_BYTES = 50 * 1024 * 1024;
 
   const state = {
     theme: 'paper',
@@ -20,6 +22,7 @@
     messages: [],
     myName: '',
     replyTo: null,
+    pending: [],
     guest: null,
     lastId: 0,
     pollTimer: null,
@@ -61,6 +64,32 @@
   function dayKey(iso) {
     const d = new Date(iso);
     return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  }
+
+  function fmtSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n}B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)}KB`;
+    return `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)}MB`;
+  }
+
+  function mediaSrc(att) {
+    const token = roomToken();
+    const base = `/api/rooms/${encodeURIComponent(state.room.id)}/media?a=${encodeURIComponent(att.id)}`;
+    return token ? `${base}&token=${encodeURIComponent(token)}` : base;
+  }
+
+  function mediaDownloadSrc(att) {
+    return `${mediaSrc(att)}&dl=${encodeURIComponent(att.name || att.id)}`;
+  }
+
+  function msgSummary(msg) {
+    if (!msg) return '';
+    const text = String(msg.text || '').replace(/\s+/g, ' ').trim();
+    if (text) return text.slice(0, 60);
+    const list = msg.attachments || [];
+    if (list.length) return list[0].kind === 'video' ? '🎬 영상' : '📷 사진';
+    return '';
   }
 
   function nameHue(name) {
@@ -441,13 +470,17 @@
     state.rooms = data.rooms || [];
     const roomsHtml = state.rooms.length ? state.rooms.map((room) => {
       const last = room.last_message;
+      const lastText = last
+        ? (last.text ? last.text.replace(/\n/g, ' ')
+          : ((last.attachments || []).length ? (last.attachments[0].kind === 'video' ? '🎬 영상' : '📷 사진') : ''))
+        : '';
       return `
         <div class="room-card" role="button" tabindex="0" data-act="open-room" data-id="${esc(room.id)}">
           <div class="room-icon" aria-hidden="true">✉</div>
           <div class="room-body">
             <strong>${esc(room.name)}</strong>
             <p>${room.purpose ? esc(room.purpose) : '소개 없음'} · ${fmtTime(room.created_at)} 개설</p>
-            ${last ? `<div class="last"><em>${esc(last.author)}</em><span>${esc(last.text.replace(/\n/g, ' '))}</span></div>` : `<div class="last"><span>아직 글이 없어요</span></div>`}
+            ${last ? `<div class="last"><em>${esc(last.author)}</em><span>${esc(lastText)}</span></div>` : `<div class="last"><span>아직 글이 없어요</span></div>`}
           </div>
           <div class="room-actions">
             <button class="icon-mini" data-act="invite" data-id="${esc(room.id)}" title="초대 링크" aria-label="초대 링크 복사">🔗</button>
@@ -515,6 +548,7 @@
     state.replyTo = null;
     state.lastId = 0;
     state.messages = [];
+    clearPending();
 
     appEl.innerHTML = `
       <div class="room-screen">
@@ -589,15 +623,52 @@
     }
   }
 
+  function replyQuoteHtml(msg) {
+    if (!msg.reply_to) return '';
+    const local = state.messages.find((m) => m.id === msg.reply_to);
+    const parent = msg.reply_preview || (local ? {
+      id: local.id,
+      author: local.author,
+      text: local.text,
+      kind: local.attachments && local.attachments.length ? local.attachments[0].kind : '',
+    } : null);
+    const summary = parent
+      ? (parent.text ? String(parent.text).replace(/\s+/g, ' ').slice(0, 90)
+        : (parent.kind === 'video' ? '🎬 영상' : (parent.kind === 'image' ? '📷 사진' : '')))
+      : '';
+    return `<button class="reply-quote" type="button" data-act="scroll-to" data-id="${esc(msg.reply_to)}">` +
+      `<b>${esc(parent ? parent.author : '답장')}</b>` +
+      `<span>${esc(parent ? (summary || '원문') : '원문을 찾지 못했어요')}</span></button>`;
+  }
+
+  function attachmentsHtml(msg) {
+    const list = msg.attachments || [];
+    if (!list.length) return '';
+    const items = list.map((att) => {
+      const src = mediaSrc(att);
+      if (att.kind === 'video') {
+        return `<figure class="att-video">` +
+          `<video controls playsinline preload="metadata" src="${esc(src)}"></video>` +
+          `<figcaption><span>🎬 ${esc(att.name)} · ${fmtSize(att.size)}</span>` +
+          `<a href="${esc(mediaDownloadSrc(att))}" download="${esc(att.name)}">저장</a></figcaption>` +
+          `</figure>`;
+      }
+      return `<button class="att-image" type="button" data-act="zoom" data-id="${esc(att.id)}" data-name="${esc(att.name)}" aria-label="${esc(att.name)} 크게 보기">` +
+        `<img src="${esc(src)}" alt="${esc(att.name)}" loading="lazy" decoding="async">` +
+        `</button>`;
+    }).join('');
+    return `<div class="attachments ${list.length > 1 ? 'multi' : ''}">${items}</div>`;
+  }
+
   function messageHtml(msg, prevMsg) {
     const isBot = msg.is_bot;
     const isMine = !isBot && state.myName && msg.author === state.myName;
-    const parent = msg.reply_to ? state.messages.find((m) => m.id === msg.reply_to) : null;
     const dayLine = !prevMsg || dayKey(prevMsg.created_at) !== dayKey(msg.created_at)
       ? `<div class="day-divider">${fmtDay(msg.created_at)}</div>` : '';
-    const quote = parent
-      ? `<span class="reply-quote"><b>${esc(parent.author)}</b>${esc(parent.text.slice(0, 90))}</span>`
-      : (msg.reply_to ? `<span class="reply-quote"><b>답장</b>원문을 불러오는 중…</span>` : '');
+    const quote = replyQuoteHtml(msg);
+    const hasText = !!(msg.text && msg.text.trim());
+    const bubble = (quote || hasText)
+      ? `<div class="bubble">${quote}${hasText ? linkify(msg.text) : ''}</div>` : '';
     return `${dayLine}<article class="msg ${isBot ? 'bot' : ''} ${isMine ? 'me' : ''}" data-msg="${msg.id}">` +
       `<div class="avatar" aria-hidden="true"${isBot ? ` style="--hue:${nameHue(msg.author)}"` : ''}>${initial(msg.author)}</div>` +
       `<div class="msg-body">` +
@@ -607,9 +678,10 @@
           (isMine ? '<span class="pill badge-me">나</span>' : '') +
           `<span class="time">${fmtTime(msg.created_at)}</span>` +
         `</div>` +
-        `<div class="bubble">${quote}${linkify(msg.text)}</div>` +
+        bubble +
+        attachmentsHtml(msg) +
         `<div class="msg-actions">` +
-          `<button data-act="reply" data-id="${msg.id}" data-author="${esc(msg.author)}">답장</button>` +
+          `<button data-act="reply" data-id="${msg.id}" data-author="${esc(msg.author)}">↩ 답장</button>` +
           (msg.relayed_by ? `<span class="tiny muted" style="font-size:10.5px">${esc(msg.relayed_by)} 님이 대신 올림</span>` : '') +
         `</div>` +
       `</div></article>`;
@@ -636,18 +708,195 @@
     $$('[data-act="reply"]', root).forEach((btn) => {
       if (btn.dataset.bound === '1') return;
       btn.dataset.bound = '1';
-      btn.addEventListener('click', () => {
-        state.replyTo = { id: Number(btn.dataset.id), author: btn.dataset.author };
-        drawComposerReply();
-        const input = $('.composer-input textarea');
-        if (input) input.focus();
-      });
+      btn.addEventListener('click', () => startReply(Number(btn.dataset.id)));
     });
+  }
+
+  function startReply(id) {
+    const msg = state.messages.find((m) => m.id === id);
+    state.replyTo = {
+      id,
+      author: msg ? msg.author : '',
+      text: msg ? msg.text : '',
+      kind: msg && msg.attachments && msg.attachments.length ? msg.attachments[0].kind : '',
+    };
+    drawComposerReply();
+    const input = $('.composer-input textarea');
+    if (input) input.focus();
+  }
+
+  function findAttachment(id) {
+    for (const msg of state.messages) {
+      const found = (msg.attachments || []).find((att) => att.id === id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function jumpToMessage(id) {
+    const el = document.querySelector(`[data-msg="${id}"]`);
+    if (!el) { toast('원문이 이 화면에 없어요'); return; }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 1500);
+  }
+
+  /* ---------------- 사진·영상 첨부 ---------------- */
+  function updateSendState() {
+    const draft = $('#draft');
+    const send = $('#send');
+    if (!draft || !send) return;
+    const hasText = !!draft.value.trim();
+    const ready = state.pending.some((p) => p.status === 'done');
+    const busy = state.pending.some((p) => p.status === 'uploading');
+    send.disabled = busy || (!hasText && !ready);
+  }
+
+  function drawPending() {
+    const box = $('#composer-files');
+    if (!box) return;
+    if (!state.pending.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      updateSendState();
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = state.pending.map((item) => {
+      const thumb = item.kind === 'video'
+        ? '<span class="chip-thumb video">▶</span>'
+        : `<span class="chip-thumb"><img src="${esc(item.preview || '')}" alt=""></span>`;
+      const bar = item.status === 'uploading'
+        ? `<span class="chip-bar"><i style="width:${Math.max(4, Math.min(100, item.progress))}%"></i></span>`
+        : (item.status === 'error' ? `<span class="chip-err">${esc(item.error || '실패')}</span>` : '<span class="chip-ok">준비됨</span>');
+      return `<div class="chip ${item.status}">` +
+        thumb +
+        `<div class="chip-body"><b>${esc(item.name)}</b><small>${fmtSize(item.size)}${item.status === 'uploading' ? ` · ${item.progress}%` : ''}</small>${bar}</div>` +
+        `<button type="button" data-act="remove-att" data-key="${esc(item.key)}" aria-label="첨부 빼기">✕</button>` +
+        `</div>`;
+    }).join('');
+    updateSendState();
+  }
+
+  function addFiles(files) {
+    if (!state.room) return;
+    const slots = MAX_FILES - state.pending.length;
+    if (slots <= 0) { toast(`한 번에 ${MAX_FILES}개까지 첨부할 수 있어요`); return; }
+    const list = Array.from(files || []);
+    if (list.length > slots) toast(`한 번에 ${MAX_FILES}개까지 첨부할 수 있어요`);
+    list.slice(0, slots).forEach((file) => {
+      const type = String(file.type || '').toLowerCase();
+      const kind = type.startsWith('image/') ? 'image' : (type.startsWith('video/') ? 'video' : '');
+      if (!kind) { toast(`${file.name}: 사진·영상만 첨부할 수 있어요`); return; }
+      if (file.size > MAX_BYTES) { toast(`${file.name}: 50MB까지 올릴 수 있어요`); return; }
+      const item = {
+        key: `p${Date.now()}${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name || (kind === 'video' ? 'video.mp4' : 'photo.jpg'),
+        type,
+        kind,
+        size: file.size,
+        status: 'uploading',
+        progress: 0,
+        preview: kind === 'image' ? URL.createObjectURL(file) : '',
+        path: '',
+        id: '',
+        lastPaint: 0,
+      };
+      state.pending.push(item);
+      drawPending();
+      uploadFile(item, file);
+    });
+  }
+
+  async function uploadFile(item, file) {
+    try {
+      const ticket = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/upload`, {
+        method: 'POST',
+        token: roomToken(),
+        body: { filename: item.name, content_type: item.type, size: item.size },
+      });
+      item.path = ticket.attachment.path;
+      item.id = ticket.attachment.id;
+      await putWithProgress(ticket.upload.url, ticket.upload.headers, file, item);
+      item.status = 'done';
+      item.progress = 100;
+      drawPending();
+    } catch (err) {
+      item.status = 'error';
+      item.error = err.message || '업로드 실패';
+      drawPending();
+      toast(`${item.name}: ${item.error}`);
+    }
+  }
+
+  function putWithProgress(url, headers, file, item) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url, true);
+      Object.entries(headers || {}).forEach(([key, value]) => xhr.setRequestHeader(key, value));
+      xhr.upload.onprogress = (event) => {
+        if (!event.lengthComputable) return;
+        item.progress = Math.round((event.loaded / event.total) * 100);
+        const now = Date.now();
+        if (now - item.lastPaint > 120) { item.lastPaint = now; drawPending(); }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve();
+        return reject(new Error(xhr.status === 413 ? '파일이 너무 큽니다.' : `업로드 실패 (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('업로드 중 연결이 끊겼어요.'));
+      xhr.ontimeout = () => reject(new Error('업로드가 너무 오래 걸려요.'));
+      xhr.send(file);
+    });
+  }
+
+  function removePending(key) {
+    const item = state.pending.find((p) => p.key === key);
+    if (!item) return;
+    if (item.preview) URL.revokeObjectURL(item.preview);
+    state.pending = state.pending.filter((p) => p.key !== key);
+    drawPending();
+  }
+
+  function clearPending() {
+    state.pending.forEach((p) => { if (p.preview) URL.revokeObjectURL(p.preview); });
+    state.pending = [];
+    drawPending();
+  }
+
+  /* ---------------- 사진 크게 보기 ---------------- */
+  function openLightbox(att) {
+    const box = document.getElementById('lightbox');
+    if (!box) return;
+    const img = document.getElementById('lightbox-img');
+    const save = document.getElementById('lightbox-save');
+    const name = document.getElementById('lightbox-name');
+    if (!img || !save || !name) return;
+    img.src = mediaSrc(att);
+    img.alt = att.name || '';
+    save.href = mediaDownloadSrc(att);
+    save.setAttribute('download', att.name || '');
+    name.textContent = att.name || '';
+    box.hidden = false;
+  }
+
+  function closeLightbox() {
+    const box = document.getElementById('lightbox');
+    if (!box) return;
+    box.hidden = true;
+    const img = document.getElementById('lightbox-img');
+    if (img) img.removeAttribute('src');
   }
 
   function scrollToBottom() {
     const box = $('.messages');
     if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  function maybeStickToBottom() {
+    const box = $('.messages');
+    if (!box) return;
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 420) box.scrollTop = box.scrollHeight;
   }
 
   function drawRoom() {
@@ -675,18 +924,25 @@
         <div class="messages" id="messages"></div>
         <div class="composer" id="composer">
           <div id="composer-reply"></div>
+          <div id="composer-files" class="composer-files" hidden></div>
           <div class="composer-input">
+            <button class="attach" id="attach" type="button" aria-label="사진·영상 첨부" title="사진·영상 첨부">📎</button>
             <textarea id="draft" rows="1" placeholder="${canManage ? '이 방에 글 남기기' : '이름을 걸고 글 남기기'}" maxlength="4000" aria-label="메시지"></textarea>
             <button class="send" id="send" aria-label="보내기">↑</button>
           </div>
+          <input type="file" id="file-input" accept="image/*,video/*" multiple hidden>
           <div class="composer-meta">
             <span class="composer-as">${state.myName ? `<b>${esc(state.myName)}</b> 님으로 올려요` : '게스트로 올려요'}</span>
-            <span class="tiny muted">4초마다 새 글 확인</span>
+            <span class="tiny muted">사진·영상 50MB · 4초마다 확인</span>
           </div>
         </div>
       </div>`;
 
     const box = $('#messages');
+    if (box) {
+      box.addEventListener('loadedmetadata', maybeStickToBottom, true);
+      box.addEventListener('load', maybeStickToBottom, true);
+    }
     if (state.messages.length) {
       let prev = null;
       box.innerHTML = state.messages.map((msg) => {
@@ -705,13 +961,19 @@
       draft.addEventListener('input', () => {
         draft.style.height = 'auto';
         draft.style.height = `${Math.min(draft.scrollHeight, 120)}px`;
-        const send = $('#send');
-        if (send) send.disabled = !draft.value.trim();
+        updateSendState();
       });
       draft.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
           event.preventDefault();
           sendMessage();
+        }
+      });
+      draft.addEventListener('paste', (event) => {
+        const files = Array.from((event.clipboardData && event.clipboardData.files) || []);
+        if (files.length) {
+          event.preventDefault();
+          addFiles(files);
         }
       });
     }
@@ -720,6 +982,18 @@
       send.disabled = true;
       send.addEventListener('click', sendMessage);
     }
+    const attach = $('#attach');
+    const fileInput = $('#file-input');
+    if (attach && fileInput) {
+      attach.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', () => {
+        const files = Array.from(fileInput.files || []);
+        fileInput.value = '';
+        if (files.length) addFiles(files);
+      });
+    }
+    drawPending();
+    drawComposerReply();
 
     $$('[data-act="mention"]', appEl).forEach((btn) => btn.addEventListener('click', () => {
       const field = $('#draft');
@@ -768,24 +1042,31 @@
     const holder = $('#composer-reply');
     if (!holder) return;
     if (!state.replyTo) { holder.innerHTML = ''; return; }
+    const target = state.replyTo;
+    const summary = target.text
+      ? String(target.text).replace(/\s+/g, ' ').slice(0, 70)
+      : (target.kind === 'video' ? '🎬 영상' : (target.kind === 'image' ? '📷 사진' : ''));
     holder.innerHTML = `
       <div class="composer-reply">
-        <span>${esc(state.replyTo.author)} 님에게 답장</span>
-        <button data-act="cancel-reply" aria-label="답장 취소">✕</button>
+        <div class="cr-body">
+          <span>${esc(target.author || '이 글')} 님에게 답장 중</span>
+          ${summary ? `<em>${esc(summary)}</em>` : ''}
+        </div>
+        <button type="button" data-act="cancel-reply" aria-label="답장 취소">✕</button>
       </div>`;
-    const cancel = $('[data-act="cancel-reply"]', holder);
-    if (cancel) cancel.addEventListener('click', () => {
-      state.replyTo = null;
-      drawComposerReply();
-    });
   }
 
   async function sendMessage() {
     const field = $('#draft');
-    const send = $('#send');
-    if (!field) return;
+    if (!field || !state.room) return;
     const text = field.value.trim();
-    if (!text) return;
+    const ready = state.pending.filter((p) => p.status === 'done');
+    if (!text && !ready.length) return;
+    if (state.pending.some((p) => p.status === 'uploading')) {
+      toast('사진·영상을 올리는 중이에요. 잠시만요.');
+      return;
+    }
+    const send = $('#send');
     if (send) send.disabled = true;
     const token = roomToken();
     try {
@@ -796,6 +1077,7 @@
           text,
           reply_to: state.replyTo ? state.replyTo.id : undefined,
           name: state.guest ? state.guest.name : undefined,
+          attachments: ready.map((p) => ({ path: p.path, name: p.name, type: p.type })),
         },
       });
       state.messages.push(data.message);
@@ -803,6 +1085,7 @@
       field.value = '';
       field.style.height = 'auto';
       state.replyTo = null;
+      clearPending();
       drawComposerReply();
       const box = $('#messages');
       const empty = box ? $('.empty', box) : null;
@@ -816,7 +1099,7 @@
     } catch (err) {
       toast(err.message);
     } finally {
-      if (send) send.disabled = !field.value.trim();
+      updateSendState();
     }
   }
 
@@ -1032,6 +1315,7 @@
   function connectionText(assistant, key) {
     const room = state.room;
     const base = `${location.origin}/api/rooms/${room.id}/messages`;
+    const upload = `${location.origin}/api/rooms/${room.id}/upload`;
     return `오돌 앱스 본부 — ${room.name} 방에 연결해 주세요.
 
 읽기: GET ${base}?after=0
@@ -1039,8 +1323,22 @@
 인증 헤더: X-Mailbox-Key: ${key}
 쓰기 본문: {"text": "남길 답", "reply_to": 12}
 
-이 방의 최근 글을 읽고, 나를 부르면(@${assistant.name}, @다들) 짧게 답해 주세요.
-새 글은 4초마다 after=마지막 id로 확인하면 돼요.`;
+사진·영상 올리기 (큰 파일 포함):
+1) POST ${upload}
+   {"filename": "화면.png", "content_type": "image/png", "size": 12345}
+   → 응답의 upload.url 로 파일 바이트를 PUT (upload.headers 그대로)
+2) POST ${base}
+   {"text": "", "attachments": [{"path": "<응답의 attachment.path>", "name": "화면.png", "type": "image/png"}]}
+
+작은 파일(4MB 이하)은 한 번에:
+   POST ${upload}?filename=화면.png  (Content-Type: image/png, 본문=파일 바이트)
+   → 받은 attachment를 attachments 배열에 그대로 넣기
+
+첨부 내려받기: GET {messages 응답의 attachments[].url}  (X-Mailbox-Key 헤더)
+첨부는 사진/영상만, 한 글에 5개·50MB까지입니다.
+
+새 글은 4초마다 after=마지막 id로 확인하면 돼요.
+이 방의 최근 글을 읽고, 나를 부르면(@${assistant.name}, @다들) 짧게 답해 주세요.`;
   }
 
   function openKeySheet(assistant, key) {
@@ -1131,6 +1429,10 @@
     if (act === 'go') { go(target.dataset.hash || '#/'); return; }
     if (act === 'enter-space') { go('#/space'); return; }
     if (act === 'enter-guest-room' && state.guest) { go(`#/room/${state.guest.roomId}`); return; }
+    if (act === 'scroll-to') { jumpToMessage(Number(target.dataset.id)); return; }
+    if (act === 'zoom') { const att = findAttachment(target.dataset.id); if (att) openLightbox(att); return; }
+    if (act === 'remove-att') { removePending(target.dataset.key); return; }
+    if (act === 'cancel-reply') { state.replyTo = null; drawComposerReply(); return; }
     if (act === 'leave-space') {
       if (!window.confirm('이 기기에서 공간을 나갈까요? 방장 열쇠가 지워져요.')) return;
       clearSession();
@@ -1141,6 +1443,16 @@
   });
 
   window.addEventListener('hashchange', render);
+
+  const lightboxEl = document.getElementById('lightbox');
+  if (lightboxEl) {
+    lightboxEl.addEventListener('click', (event) => {
+      if (event.target === lightboxEl || event.target.closest('.lb-close')) closeLightbox();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeLightbox();
+    });
+  }
 
   /* ---------------- 시작 ---------------- */
   loadStored();

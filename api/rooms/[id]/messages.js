@@ -10,24 +10,56 @@ const {
   withApi,
   getRoom,
   listAssistants,
-  resolveHuman,
-  resolveAssistant,
+  resolveRoomViewer,
+  attachReplyPreviews,
+  mediaType,
+  mediaKind,
+  safeFilename,
+  safeMediaFile,
+  mediaPath,
+  storageHead,
+  MEDIA_MAX_FILES,
+  MEDIA_MAX_BYTES,
   publicMessage,
 } = require('../../_lib');
 
-async function auth(req, room) {
-  const human = await resolveHuman(req, room);
-  if (human) return { human };
-  const assistant = await resolveAssistant(req, room);
-  if (assistant) return { assistant };
-  throw new ApiError(401, 'unauthorized', 'X-Mailbox-Key 헤더나 방 열쇠가 필요합니다.');
+/** 메시지에 붙일 첨부(경로/이름/형식)를 검증하고, 스토리지에서 실제 크기·형식을 확인한다. */
+async function normalizeAttachments(room, rawList) {
+  if (!Array.isArray(rawList) || !rawList.length) return [];
+  if (rawList.length > MEDIA_MAX_FILES) {
+    throw new ApiError(400, 'too_many_attachments', `첨부는 한 번에 ${MEDIA_MAX_FILES}개까지 보낼 수 있습니다.`);
+  }
+  const prefix = `rooms/${room.id}/`;
+  const picked = [];
+  for (const raw of rawList) {
+    const value = typeof raw === 'string' ? raw : String((raw && raw.path) || '');
+    const path = value.trim();
+    const file = path.startsWith(prefix) ? safeMediaFile(path.slice(prefix.length)) : '';
+    if (!file) throw new ApiError(400, 'invalid_attachment', '첨부 파일 경로가 올바르지 않습니다.');
+    if (picked.some((item) => item.file === file)) continue;
+    const info = await storageHead(mediaPath(room.id, file));
+    if (!info) throw new ApiError(400, 'missing_attachment', '첨부 파일을 찾지 못했습니다. 업로드가 끝났는지 확인해 주세요.');
+    const type = mediaType(info.contentType) || mediaType(raw && raw.type);
+    const kind = mediaKind(type);
+    if (!kind) throw new ApiError(400, 'unsupported_attachment', '사진과 영상 파일만 첨부할 수 있습니다.');
+    if (info.size > MEDIA_MAX_BYTES) throw new ApiError(400, 'too_large', '파일이 너무 큽니다.');
+    picked.push({
+      id: file,
+      path: `${prefix}${file}`,
+      name: safeFilename(raw && raw.name, file),
+      type,
+      kind,
+      size: info.size,
+    });
+  }
+  return picked;
 }
 
 module.exports = withApi(async (req, res) => {
   const room = await getRoom(req.query.id);
 
   if (req.method === 'GET') {
-    const { human, assistant } = await auth(req, room);
+    const { human, assistant } = await resolveRoomViewer(req, room);
 
     let after = Number.parseInt(String(req.query.after || '0'), 10);
     if (!Number.isFinite(after) || after < 0) after = 0;
@@ -37,6 +69,7 @@ module.exports = withApi(async (req, res) => {
 
     const filter = after > 0 ? `&id=gt.${after}` : '';
     const rows = (await db(`mailbox_messages?room_id=eq.${room.id}${filter}&select=*&order=id.asc&limit=${limit}`)) || [];
+    await attachReplyPreviews(rows);
     const assistants = await listAssistants(room.id);
 
     return sendJson(res, 200, {
@@ -63,11 +96,12 @@ module.exports = withApi(async (req, res) => {
   }
 
   if (req.method === 'POST') {
-    const { human, assistant } = await auth(req, room);
+    const { human, assistant } = await resolveRoomViewer(req, room);
     const body = readBody(req);
 
+    const attachments = await normalizeAttachments(room, body.attachments);
     const text = cleanText(body.text, 4000);
-    if (!text) throw new ApiError(400, 'empty_text', '보낼 글을 입력해 주세요.');
+    if (!text && !attachments.length) throw new ApiError(400, 'empty_text', '보낼 글을 입력해 주세요.');
 
     let replyTo = null;
     if (body.reply_to != null && body.reply_to !== '') {
@@ -89,6 +123,7 @@ module.exports = withApi(async (req, res) => {
         text,
         reply_to: replyTo,
         relayed_by: null,
+        attachments,
       };
     } else {
       const isOwnerSide = human.canManage;
@@ -109,6 +144,7 @@ module.exports = withApi(async (req, res) => {
           text,
           reply_to: replyTo,
           relayed_by: relayName,
+          attachments,
         };
       } else {
         let name;
@@ -125,6 +161,7 @@ module.exports = withApi(async (req, res) => {
           text,
           reply_to: replyTo,
           relayed_by: null,
+          attachments,
         };
       }
     }
@@ -142,7 +179,9 @@ module.exports = withApi(async (req, res) => {
       }).catch(() => {});
     }
 
-    return sendJson(res, 201, { ok: true, message: publicMessage(rows[0]) });
+    const created = rows[0];
+    if (created && created.reply_to != null) await attachReplyPreviews([created]);
+    return sendJson(res, 201, { ok: true, message: publicMessage(created) });
   }
 
   throw new ApiError(405, 'method_not_allowed');

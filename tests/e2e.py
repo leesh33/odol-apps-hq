@@ -49,6 +49,8 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     checks = []
+    space_code = None
+    room_id = None
 
     def check(name, cond, extra=""):
         checks.append((name, bool(cond), extra))
@@ -153,6 +155,64 @@ def main():
         check("답장 인용 표시", page.locator(".reply-quote").count() >= 1)
         shot(page, args.out, "06-room-bot-replies.png")
 
+        # ---- 사진 첨부 (입력창 → 업로드 → 전송 → 미리보기/확대) ----
+        fixture_dir = os.path.join(os.path.dirname(__file__), "..", "verify", "fixtures")
+        photo = os.path.abspath(os.path.join(fixture_dir, "photo.png"))
+        clip = os.path.abspath(os.path.join(fixture_dir, "clip.webm"))
+        page.set_input_files("#file-input", photo)
+        page.wait_for_selector(".composer-files .chip.done", timeout=30000)
+        time.sleep(0.4)
+        shot(page, args.out, "12-photo-ready.png")
+        page.fill("#draft", "이번 주 화면 캡처예요")
+        page.click("#send")
+        page.wait_for_selector(".att-image img", timeout=20000)
+        page.wait_for_function("() => { const img = document.querySelector('.att-image img'); return img && img.complete && img.naturalWidth > 0; }", timeout=20000)
+        check("사진 첨부 전송·이미지 표시", True)
+        check("첨부 파일 칩 정리", page.locator(".composer-files .chip").count() == 0)
+        page.click(".att-image")
+        page.wait_for_selector("#lightbox:not([hidden])", timeout=8000)
+        lb_ok = page.evaluate("() => { const img = document.getElementById('lightbox-img'); return !!img && img.complete && img.naturalWidth > 0; }")
+        check("사진 탭하면 크게 보기", lb_ok)
+        shot(page, args.out, "13-photo-lightbox.png")
+        page.click(".lb-close")
+        page.wait_for_selector("#lightbox", state="hidden", timeout=5000)
+        check("확대 화면 닫기", True)
+
+        # ---- 영상 첨부 (인라인 재생) ----
+        page.set_input_files("#file-input", clip)
+        page.wait_for_selector(".composer-files .chip.done", timeout=30000)
+        page.click("#send")
+        page.wait_for_selector(".att-video video", timeout=20000)
+        page.wait_for_function("() => { const v = document.querySelector('.att-video video'); return v && v.readyState >= 1 && v.duration > 0; }", timeout=25000)
+        video_meta = page.evaluate("() => { const v = document.querySelector('.att-video video'); return { duration: v.duration, w: v.videoWidth, h: v.videoHeight, controls: v.controls, playsinline: v.hasAttribute('playsinline') }; }")
+        check("영상 첨부·인라인 재생 준비", video_meta["duration"] > 0 and video_meta["controls"] and video_meta["playsinline"], f"{video_meta['duration']:.2f}s {video_meta['w']}x{video_meta['h']}")
+        page.evaluate("() => { const v = document.querySelector('.att-video video'); v.muted = true; return v.play().catch(()=>{}); }")
+        time.sleep(0.6)
+        playing = page.evaluate("() => { const v = document.querySelector('.att-video video'); return !v.paused && v.currentTime > 0; }")
+        check("영상 실제 재생", playing)
+        check("영상 저장 링크", page.locator(".att-video figcaption a[download]").count() >= 1)
+        shot(page, args.out, "14-video-attached.png")
+
+        # ---- 답장 (배너 → 전송 → 카드 상단 원문 → 원문으로 이동) ----
+        target = page.locator(".msg").first
+        target_id = target.get_attribute("data-msg")
+        target.locator('[data-act="reply"]').click()
+        page.wait_for_selector(".composer-reply", timeout=5000)
+        banner = page.locator(".composer-reply").inner_text()
+        check("답장 배너 표시", "답장 중" in banner, banner.replace("\n", " / "))
+        shot(page, args.out, "15-reply-banner.png")
+        page.fill("#draft", "첫 글에 답장합니다")
+        page.click("#send")
+        page.wait_for_function("() => { const el = Array.from(document.querySelectorAll('.msg')).pop(); return el && el.querySelector('.reply-quote'); }", timeout=15000)
+        last = page.locator(".msg").last
+        quote_text = last.locator(".reply-quote").inner_text()
+        check("전송된 답장에 원문 요약", "첫 글에 답장합니다" in last.inner_text(), quote_text.replace("\n", " / "))
+        page.wait_for_selector(".composer-reply", state="detached", timeout=5000)
+        last.locator(".reply-quote").click()
+        page.wait_for_selector(".msg.flash", timeout=5000)
+        check("원문 클릭 시 해당 글로 이동", page.evaluate("() => document.querySelector('.msg.flash')?.getAttribute('data-msg')") == target_id)
+        shot(page, args.out, "16-reply-sent.png")
+
         # 참가자 시트
         page.click('[data-act="participants"]')
         page.wait_for_selector(".person")
@@ -181,6 +241,12 @@ def main():
         check("가로 스크롤 없음", metrics["scrollW"] <= metrics["clientW"] + 1, f'{metrics["scrollW"]}/{metrics["clientW"]}')
         check("말풍선 화면 밖 넘침 없음", metrics["bubbleOverflow"] == 0, f'{metrics["bubbleCount"]}개 확인')
         check("작성창 화면 안에 있음", metrics["composerBottom"] <= metrics["vh"] + 1, f'{metrics["composerBottom"]}/{metrics["vh"]}')
+        media_metrics = page.evaluate("""() => {
+          const doc = document.documentElement;
+          const els = Array.from(document.querySelectorAll('.att-image, .att-video'));
+          return { count: els.length, overflow: els.filter(e => e.getBoundingClientRect().right > doc.clientWidth + 1).length };
+        }""")
+        check("첨부 미디어 화면 밖 넘침 없음", media_metrics["overflow"] == 0, f'{media_metrics["count"]}개 확인')
 
         # 스킨 전환 (밤)
         page.click('[data-act="theme"]')
@@ -224,16 +290,35 @@ def main():
         ctx.close()
         browser.close()
 
-    # 정리: 테스트 공간 삭제 (요청 시)
+    # 정리: 테스트 공간·첨부 파일 삭제 (요청 시)
     if space_code and not args.keep:
         env_path = os.path.join(os.path.dirname(__file__), "..", "..", ".secrets-hq", "env.json")
         if os.path.exists(env_path):
             env = json.load(open(env_path))
+            headers = {"apikey": env["SUPABASE_SECRET_KEY"], "Authorization": f"Bearer {env['SUPABASE_SECRET_KEY']}"}
+            if room_id:
+                try:
+                    req = urllib.request.Request(
+                        f"{env['SUPABASE_URL']}/rest/v1/mailbox_messages?room_id=eq.{room_id}&select=attachments",
+                        headers=headers,
+                    )
+                    with urllib.request.urlopen(req, timeout=30) as res:
+                        rows = json.loads(res.read().decode())
+                    prefixes = [a["path"] for r in rows for a in (r.get("attachments") or []) if a.get("path")]
+                    if prefixes:
+                        body = json.dumps({"prefixes": prefixes}).encode()
+                        req = urllib.request.Request(
+                            f"{env['SUPABASE_URL']}/storage/v1/object/mailbox-media",
+                            data=body,
+                            method="DELETE",
+                            headers={**headers, "Content-Type": "application/json"},
+                        )
+                        with urllib.request.urlopen(req, timeout=30) as res:
+                            print(f"  정리: 테스트 첨부 {len(prefixes)}개 삭제 ({res.status})")
+                except Exception as e:
+                    print(f"  첨부 정리 실패: {e}")
             url = f"{env['SUPABASE_URL']}/rest/v1/mailbox_spaces?code=eq.{space_code}"
-            req = urllib.request.Request(url, method="DELETE", headers={
-                "apikey": env["SUPABASE_SECRET_KEY"],
-                "Authorization": f"Bearer {env['SUPABASE_SECRET_KEY']}",
-            })
+            req = urllib.request.Request(url, method="DELETE", headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=30) as res:
                     print(f"  정리: 테스트 공간 {space_code} 삭제 ({res.status})")

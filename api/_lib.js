@@ -4,6 +4,25 @@ const crypto = require('crypto');
 
 const SB_URL = process.env.SUPABASE_URL || 'https://zdcdvjlssncsawpqsjwe.supabase.co';
 const SB_KEY = process.env.SUPABASE_SECRET_KEY || '';
+const SB_BUCKET = process.env.HQ_MEDIA_BUCKET || 'mailbox-media';
+// Vercel 함수 본문 한도(4.5MB)보다 크게 잡아 두고, 큰 파일은 서명 업로드 URL로 스토리지에 직접 올린다.
+const MEDIA_MAX_BYTES = Number(process.env.HQ_MEDIA_MAX_BYTES || 52428800); // 50MB
+const MEDIA_MAX_FILES = 5;
+
+const MEDIA_TYPES = {
+  'image/jpeg': { kind: 'image', ext: 'jpg' },
+  'image/jpg': { kind: 'image', ext: 'jpg' },
+  'image/png': { kind: 'image', ext: 'png' },
+  'image/webp': { kind: 'image', ext: 'webp' },
+  'image/gif': { kind: 'image', ext: 'gif' },
+  'image/heic': { kind: 'image', ext: 'heic' },
+  'image/heif': { kind: 'image', ext: 'heif' },
+  'video/mp4': { kind: 'video', ext: 'mp4' },
+  'video/quicktime': { kind: 'video', ext: 'mov' },
+  'video/webm': { kind: 'video', ext: 'webm' },
+  'video/x-m4v': { kind: 'video', ext: 'm4v' },
+};
+const MEDIA_FILE_RE = /^[a-z0-9-]{8,64}\.(jpg|jpeg|png|webp|gif|heic|heif|mp4|mov|webm|m4v)$/i;
 
 class ApiError extends Error {
   constructor(status, code, message) {
@@ -85,13 +104,132 @@ function requireText(value, { field, min = 1, max = 60 }) {
   return text;
 }
 
+function mediaType(value) {
+  const raw = String(value || '').split(';')[0].trim().toLowerCase();
+  const type = raw === 'image/jpg' ? 'image/jpeg' : raw;
+  return MEDIA_TYPES[type] ? type : '';
+}
+
+function mediaKind(type) {
+  const entry = MEDIA_TYPES[mediaType(type)];
+  return entry ? entry.kind : '';
+}
+
+function mediaExt(type) {
+  const entry = MEDIA_TYPES[mediaType(type)];
+  return entry ? entry.ext : '';
+}
+
+function safeFilename(value, fallback = 'file') {
+  const name = String(value == null ? '' : value)
+    .replace(/[\\/\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return name || fallback;
+}
+
+/** 스토리지 파일명(uuid.ext)만 허용 — 방 경로 밖으로 나가는 값은 모두 거른다. */
+function safeMediaFile(value) {
+  const file = String(value || '').trim();
+  return MEDIA_FILE_RE.test(file) ? file : '';
+}
+
+function mediaPath(roomId, file) {
+  return `rooms/${roomId}/${file}`;
+}
+
+function newMediaFile(type) {
+  return `${crypto.randomUUID()}.${mediaExt(type)}`;
+}
+
+async function storageFetch(path, opts = {}) {
+  const { method = 'GET', body, headers } = opts;
+  const res = await fetch(`${SB_URL}/storage/v1/${path}`, {
+    method,
+    headers: {
+      apikey: SB_KEY,
+      Authorization: `Bearer ${SB_KEY}`,
+      ...headers,
+    },
+    body,
+  });
+  return res;
+}
+
+/** 서명 업로드 URL — 브라우저/비서가 함수 본문 한도 없이 스토리지로 직접 올린다. */
+async function signedUpload(path) {
+  const res = await storageFetch(`object/upload/sign/${SB_BUCKET}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.url) {
+    throw new ApiError(502, 'storage_error', '업로드 주소를 만들지 못했습니다.');
+  }
+  return { url: `${SB_URL}/storage/v1${data.url}`, token: data.token || '', expiresIn: 7200 };
+}
+
+async function signedDownload(path, expiresIn = 7200, downloadName = '') {
+  const body = { expiresIn };
+  if (downloadName) body.download = downloadName;
+  const res = await storageFetch(`object/sign/${SB_BUCKET}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.signedURL) return '';
+  return `${SB_URL}/storage/v1${data.signedURL}`;
+}
+
+async function storageHead(path) {
+  const res = await storageFetch(`object/authenticated/${SB_BUCKET}/${path}`, { method: 'HEAD' });
+  if (!res.ok) return null;
+  return {
+    contentType: res.headers.get('content-type') || '',
+    size: Number(res.headers.get('content-length') || 0),
+  };
+}
+
+async function storagePut(path, buffer, contentType) {
+  const res = await storageFetch(`object/${SB_BUCKET}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': contentType || 'application/octet-stream', 'x-upsert': 'false' },
+    body: buffer,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new ApiError(502, 'storage_error', `파일을 저장하지 못했습니다. ${text.slice(0, 160)}`.trim());
+  }
+}
+
+async function storageDelete(path) {
+  await storageFetch(`object/${SB_BUCKET}/${path}`, { method: 'DELETE' }).catch(() => null);
+}
+
+async function readRawBody(req, limit = MEDIA_MAX_BYTES) {
+  if (Buffer.isBuffer(req.body)) return req.body;
+  if (typeof req.body === 'string') return Buffer.from(req.body, 'binary');
+  if (req.body && typeof req.body === 'object') return null;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new ApiError(413, 'too_large', '파일이 너무 큽니다.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Mailbox-Key, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.end(JSON.stringify(payload));
 }
 
@@ -180,7 +318,37 @@ async function resolveAssistant(req, room) {
   return rows && rows.length ? rows[0] : null;
 }
 
+/** 사람(방장·세션·초대) 또는 비서 열쇠로 방 접근을 확인한다. 둘 다 아니면 401. */
+async function resolveRoomViewer(req, room) {
+  const human = await resolveHuman(req, room);
+  if (human) return { human, assistant: null };
+  const assistant = await resolveAssistant(req, room);
+  if (assistant) return { human: null, assistant };
+  throw new ApiError(401, 'unauthorized', 'X-Mailbox-Key 헤더나 방 열쇠가 필요합니다.');
+}
+
+function publicAttachment(roomId, item) {
+  if (!item || typeof item !== 'object') return null;
+  const file = safeMediaFile(item.id);
+  if (!file) return null;
+  return {
+    id: file,
+    name: safeFilename(item.name, file),
+    type: mediaType(item.type) || String(item.type || ''),
+    kind: item.kind === 'video' ? 'video' : 'image',
+    size: Number(item.size) || 0,
+    url: `/api/rooms/${roomId}/media?a=${encodeURIComponent(file)}`,
+  };
+}
+
+function publicAttachments(row) {
+  const list = Array.isArray(row.attachments) ? row.attachments : [];
+  return list.map((item) => publicAttachment(row.room_id, item)).filter(Boolean);
+}
+
 function publicMessage(row) {
+  const attachments = publicAttachments(row);
+  const preview = row._reply_preview || null;
   return {
     id: Number(row.id),
     author: row.author_name,
@@ -190,12 +358,58 @@ function publicMessage(row) {
     created_at: row.created_at,
     relayed_by: row.relayed_by || null,
     assistant_id: row.assistant_id || null,
+    attachments,
+    reply_preview: preview
+      ? {
+        id: Number(preview.id),
+        author: preview.author_name,
+        is_bot: preview.author_kind === 'assistant',
+        text: cleanText(preview.text, 200),
+        kind: preview.kind || '',
+      }
+      : null,
   };
+}
+
+/** 답장 원문 요약을 한 번의 조회로 붙인다. 원문이 100개 밖에 있어도 인용이 보인다. */
+async function attachReplyPreviews(rows) {
+  if (!rows || !rows.length) return rows;
+  const ids = Array.from(new Set(rows.map((row) => row.reply_to).filter((id) => id != null)));
+  if (!ids.length) return rows;
+  const parents = (await db(`mailbox_messages?id=in.(${ids.join(',')})&select=id,author_name,author_kind,text,attachments`)) || [];
+  const map = new Map(parents.map((p) => [String(p.id), p]));
+  for (const row of rows) {
+    if (row.reply_to == null) continue;
+    const parent = map.get(String(row.reply_to));
+    if (!parent) continue;
+    const list = Array.isArray(parent.attachments) ? parent.attachments : [];
+    row._reply_preview = {
+      ...parent,
+      kind: list.length ? (list[0].kind === 'video' ? 'video' : 'image') : '',
+    };
+  }
+  return rows;
 }
 
 module.exports = {
   ApiError,
   db,
+  SB_BUCKET,
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_FILES,
+  mediaType,
+  mediaKind,
+  mediaExt,
+  safeFilename,
+  safeMediaFile,
+  mediaPath,
+  newMediaFile,
+  signedUpload,
+  signedDownload,
+  storageHead,
+  storagePut,
+  storageDelete,
+  readRawBody,
   randomToken,
   randomCode,
   sha256,
@@ -212,5 +426,7 @@ module.exports = {
   listAssistants,
   resolveHuman,
   resolveAssistant,
+  resolveRoomViewer,
   publicMessage,
+  attachReplyPreviews,
 };

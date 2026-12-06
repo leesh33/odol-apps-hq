@@ -54,6 +54,12 @@ create table if not exists mailbox_messages (
   created_at timestamptz not null default now()
 );
 
+-- 사진·영상 첨부 (2026-12-06 추가). 기존 글은 빈 배열로 채워진다.
+-- [{ "id": "<uuid>.jpg", "path": "rooms/<roomId>/<uuid>.jpg", "name": "원본 이름",
+--    "type": "image/jpeg", "kind": "image|video", "size": 12345 }]
+alter table mailbox_messages
+  add column if not exists attachments jsonb not null default '[]'::jsonb;
+
 create index if not exists mailbox_messages_room_idx on mailbox_messages (room_id, id);
 create index if not exists mailbox_rooms_space_idx on mailbox_rooms (space_id, created_at);
 create index if not exists mailbox_assistants_room_idx on mailbox_assistants (room_id, created_at);
@@ -66,3 +72,11 @@ alter table mailbox_assistants enable row level security;
 alter table mailbox_messages enable row level security;
 
 -- API 서버(secret 키)만 접근하도록 공개 정책은 만들지 않습니다.
+
+-- 스토리지 버킷(비공개): 사진·영상은 rooms/<roomId>/<uuid>.<ext> 에만 저장합니다.
+--   버킷은 Supabase Storage API(service 키)로 만든다:
+--   POST /storage/v1/bucket {"id":"mailbox-media","public":false,"file_size_limit":52428800,
+--     "allowed_mime_types":["image/jpeg","image/png","image/webp","image/gif","image/heic","image/heif",
+--       "video/mp4","video/quicktime","video/webm","video/x-m4v"]}
+--   버킷 정책은 만들지 않으므로 publishable 키로는 읽기/쓰기가 안 되고, 서버가 발급한
+--   서명 업로드 URL/서명 다운로드 URL로만 오간다.

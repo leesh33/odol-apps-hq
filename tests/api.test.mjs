@@ -55,6 +55,7 @@ for (let i = 0; i < 40; i += 1) {
 }
 
 let spaceId = null;
+const mediaPaths = [];
 
 try {
   console.log('\n오돌 앱스 본부 API 테스트');
@@ -225,9 +226,109 @@ try {
   assert.equal(long.data.message.text.length, 4000);
   ok('4000자 제한');
 
+  // ---- 사진·영상 첨부 (2026-12-06) ----
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const ticket = await call(`/api/rooms/${roomId}/upload`, {
+    method: 'POST', token: ownerToken,
+    body: { filename: '검증 사진.png', content_type: 'image/png', size: png.length },
+  });
+  assert.equal(ticket.status, 201, JSON.stringify(ticket.data));
+  assert.ok(ticket.data.upload.url.includes('/storage/v1/object/upload/sign/mailbox-media/rooms/'));
+  assert.equal(ticket.data.upload.method, 'PUT');
+  assert.equal(ticket.data.upload.headers['Content-Type'], 'image/png');
+  assert.ok(ticket.data.attachment.path.startsWith(`rooms/${roomId}/`));
+  assert.equal(ticket.data.attachment.kind, 'image');
+  ok('사진 업로드 티켓 발급(방장)');
+
+  const put = await fetch(ticket.data.upload.url, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png });
+  assert.equal(put.status, 200, await put.text());
+  ok('서명 URL로 스토리지에 직접 업로드');
+
+  const mediaMsg = await call(`/api/rooms/${roomId}/messages`, {
+    method: 'POST', key: a1.data.key,
+    body: { text: '', attachments: [{ path: ticket.data.attachment.path, name: '검증 사진.png', type: 'image/png' }] },
+  });
+  assert.equal(mediaMsg.status, 201, JSON.stringify(mediaMsg.data));
+  assert.equal(mediaMsg.data.message.text, '');
+  assert.equal(mediaMsg.data.message.attachments.length, 1);
+  assert.equal(mediaMsg.data.message.attachments[0].kind, 'image');
+  assert.equal(mediaMsg.data.message.attachments[0].size, png.length);
+  assert.equal(mediaMsg.data.message.attachments[0].name, '검증 사진.png');
+  ok('비서가 사진만 있는 글 올리기(201)');
+  const attFile = mediaMsg.data.message.attachments[0].id;
+  mediaPaths.push(ticket.data.attachment.path);
+
+  const mediaRes = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent(attFile)}&token=${encodeURIComponent(ownerToken)}`, { redirect: 'manual' });
+  assert.equal(mediaRes.status, 302);
+  const loc = mediaRes.headers.get('location') || '';
+  assert.ok(loc.includes('/storage/v1/object/sign/mailbox-media/'), loc);
+  const dl = await fetch(loc);
+  assert.equal(dl.status, 200);
+  assert.equal((await dl.arrayBuffer()).byteLength, png.length);
+  ok('첨부 파일: 방 열쇠로 서명 URL 리다이렉트 + 실제 바이트');
+
+  const mediaNoAuth = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent(attFile)}`, { redirect: 'manual' });
+  assert.equal(mediaNoAuth.status, 401);
+  const mediaBadKey = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent(attFile)}&key=mbx_wrong_key`, { redirect: 'manual' });
+  assert.equal(mediaBadKey.status, 401);
+  ok('첨부 파일 무인증·잘못된 키 401');
+
+  const mediaBot = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent(attFile)}`, { headers: { 'X-Mailbox-Key': a1.data.key }, redirect: 'manual' });
+  assert.equal(mediaBot.status, 302);
+  ok('비서 키로도 첨부 읽기');
+
+  const badPath = await call(`/api/rooms/${roomId}/messages`, {
+    method: 'POST', token: ownerToken,
+    body: { text: 'x', attachments: [{ path: `rooms/00000000-0000-0000-0000-000000000000/${attFile}` }] },
+  });
+  assert.equal(badPath.status, 400);
+  const missing = await call(`/api/rooms/${roomId}/messages`, {
+    method: 'POST', token: ownerToken,
+    body: { text: 'x', attachments: [{ path: `rooms/${roomId}/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png` }] },
+  });
+  assert.equal(missing.status, 400);
+  ok('다른 방 경로·없는 파일 400');
+
+  const badType = await call(`/api/rooms/${roomId}/upload`, { method: 'POST', token: ownerToken, body: { filename: 'a.txt', content_type: 'text/plain', size: 10 } });
+  assert.equal(badType.status, 400);
+  ok('사진·영상이 아닌 업로드 400');
+
+  const direct = await fetch(`${BASE}/api/rooms/${roomId}/upload?filename=${encodeURIComponent('작은 사진.png')}`, {
+    method: 'POST', headers: { 'Content-Type': 'image/png', 'X-Mailbox-Key': a1.data.key }, body: png,
+  });
+  const directData = await direct.json();
+  assert.equal(direct.status, 201, JSON.stringify(directData));
+  assert.equal(directData.attachment.kind, 'image');
+  assert.equal(directData.attachment.size, png.length);
+  mediaPaths.push(directData.attachment.path);
+  ok('한 번 업로드(바이너리 본문) — 비서 키');
+
+  const replyMsg = await call(`/api/rooms/${roomId}/messages`, {
+    method: 'POST', token: sessionToken, body: { text: '사진 잘 봤어요', reply_to: mediaMsg.data.message.id },
+  });
+  assert.equal(replyMsg.status, 201);
+  assert.equal(replyMsg.data.message.reply_preview.author, '오돌');
+  assert.equal(replyMsg.data.message.reply_preview.kind, 'image');
+  const listWithReply = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
+  const found = listWithReply.data.messages.find((m) => m.id === replyMsg.data.message.id);
+  assert.ok(found && found.reply_preview, 'reply_preview missing');
+  assert.equal(found.reply_preview.kind, 'image');
+  ok('답장 원문 요약(reply_preview) 포함');
+
 } catch (err) {
   fail('예상치 못한 실패', err);
 } finally {
+  if (mediaPaths.length) {
+    await fetch(`${env.SUPABASE_URL}/storage/v1/object/mailbox-media`, {
+      method: 'DELETE',
+      headers: {
+        apikey: env.SUPABASE_SECRET_KEY,
+        Authorization: `Bearer ${env.SUPABASE_SECRET_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prefixes: mediaPaths }),
+    }).catch(() => null);
+  }
   if (spaceId) await dbDelete('mailbox_spaces', `id=eq.${spaceId}`);
   server.kill();
   const passed = results.filter((r) => r.pass).length;
