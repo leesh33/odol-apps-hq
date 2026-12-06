@@ -1,0 +1,68 @@
+-- 오돌 앱스 본부 (Odol Apps HQ) — 공용 Supabase 프로젝트에 추가하는 mailbox_ 테이블
+-- 기존 테이블(reelpin/odol-apps 등)은 건드리지 않습니다.
+-- 모든 접근은 Vercel 서버리스 API를 통해서만 이루어지고, 아래 테이블은 RLS를 켜 두어
+-- publishable 키로는 읽기/쓰기가 불가능합니다. 서버는 secret 키를 사용합니다.
+
+create table if not exists mailbox_spaces (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  code text not null unique,
+  pass_hash text not null,
+  owner_hash text not null,
+  owner_name text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists mailbox_sessions (
+  id uuid primary key default gen_random_uuid(),
+  space_id uuid not null references mailbox_spaces(id) on delete cascade,
+  token_hash text not null unique,
+  created_at timestamptz not null default now(),
+  last_seen timestamptz not null default now()
+);
+
+create table if not exists mailbox_rooms (
+  id uuid primary key default gen_random_uuid(),
+  space_id uuid not null references mailbox_spaces(id) on delete cascade,
+  name text not null,
+  purpose text not null default '',
+  invite_code text not null unique,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists mailbox_assistants (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references mailbox_rooms(id) on delete cascade,
+  name text not null,
+  role text not null default '',
+  key_hash text not null unique,
+  key_hint text not null default '',
+  created_at timestamptz not null default now(),
+  last_seen timestamptz,
+  unique (room_id, name)
+);
+
+create table if not exists mailbox_messages (
+  id bigint generated always as identity primary key,
+  room_id uuid not null references mailbox_rooms(id) on delete cascade,
+  author_name text not null,
+  author_kind text not null default 'human' check (author_kind in ('human', 'assistant')),
+  assistant_id uuid references mailbox_assistants(id) on delete set null,
+  text text not null,
+  reply_to bigint references mailbox_messages(id) on delete set null,
+  relayed_by text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists mailbox_messages_room_idx on mailbox_messages (room_id, id);
+create index if not exists mailbox_rooms_space_idx on mailbox_rooms (space_id, created_at);
+create index if not exists mailbox_assistants_room_idx on mailbox_assistants (room_id, created_at);
+create index if not exists mailbox_sessions_space_idx on mailbox_sessions (space_id);
+
+alter table mailbox_spaces enable row level security;
+alter table mailbox_sessions enable row level security;
+alter table mailbox_rooms enable row level security;
+alter table mailbox_assistants enable row level security;
+alter table mailbox_messages enable row level security;
+
+-- API 서버(secret 키)만 접근하도록 공개 정책은 만들지 않습니다.

@@ -1,0 +1,250 @@
+"""오돌 앱스 본부 모바일(390×844) 실화면 검증.
+
+사용:
+  python3 tests/e2e.py --base http://127.0.0.1:8791 --out verify/local
+  python3 tests/e2e.py --base https://odol-apps-hq.vercel.app --out verify/live
+
+실제로 공간 생성 → 방 생성 → 비서(오돌, 오돌2) 추가 → 키 발급 → 사람 글 작성 →
+비서 API 읽기/쓰기 → 폴링 반영 → 게스트 초대 입장까지 수행하고 스크린샷을 남긴다.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+VIEWPORT = {"width": 390, "height": 844}
+
+
+def api(base, path, method="GET", body=None, key=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method)
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    if key:
+        req.add_header("X-Mailbox-Key", key)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            return res.status, json.loads(res.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode() or "{}")
+
+
+def shot(page, out, name):
+    path = os.path.join(out, name)
+    page.screenshot(path=path)
+    print(f"    shot {path}")
+    return path
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8791")
+    ap.add_argument("--out", default="verify/local")
+    ap.add_argument("--keep", action="store_true", help="테스트 공간을 지우지 않음")
+    args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    checks = []
+
+    def check(name, cond, extra=""):
+        checks.append((name, bool(cond), extra))
+        print(("  ✓ " if cond else "  ✗ ") + name + (f" — {extra}" if extra else ""))
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(viewport=VIEWPORT, device_scale_factor=2, is_mobile=True, has_touch=True,
+                                  locale="ko-KR", timezone_id="Asia/Seoul",
+                                  user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+        page = ctx.new_page()
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        page.goto(args.base + "/", wait_until="networkidle")
+        time.sleep(0.8)
+        check("홈 렌더", page.locator("text=오돌 앱스 본부").first.is_visible())
+        check("Paperlogy 로드", page.evaluate("Array.from(document.fonts).some(f=>f.family.includes('Paperlogy')&&f.status==='loaded')"))
+        shot(page, args.out, "01-home.png")
+
+        # 공간 만들기
+        page.fill("#c-name", "오돌 앱스 작업실")
+        page.fill("#c-owner", "상훈")
+        page.fill("#c-pass", "hqtest1234")
+        page.click("#form-create button[type=submit]")
+        page.wait_for_selector("text=방 목록", timeout=15000)
+        time.sleep(0.6)
+        space_code = page.locator(".code-chip b").inner_text()
+        check("공간 생성 후 방 목록", True, f"코드 {space_code}")
+        shot(page, args.out, "02-space-empty.png")
+
+        # 방 만들기
+        page.click('[data-act="new-room"]')
+        page.fill("#r-name", "금요일 배포 점검")
+        page.fill("#r-purpose", "오돌과 오돌2가 함께 보는 방")
+        page.click('#form-room button[type=submit]')
+        page.wait_for_selector(".composer-input textarea", timeout=15000)
+        time.sleep(0.6)
+        room_hash = page.url.split("#")[1]
+        room_id = room_hash.split("/")[-1]
+        check("방 생성 후 대화 화면", True, room_id)
+        shot(page, args.out, "03-room-empty.png")
+
+        # 비서 1: 오돌
+        page.click('[data-act="participants"]')
+        page.wait_for_selector("#form-assistant")
+        page.fill("#a-name", "오돌")
+        page.fill("#a-role", "일정·배포 담당")
+        page.click('#form-assistant button[type=submit]')
+        page.wait_for_selector("#key-text")
+        time.sleep(0.45)
+        key1 = page.locator("#key-text").inner_text().strip()
+        connect_text = page.locator("#connect-text").inner_text()
+        check("비서 열쇠 1회 표시", key1.startswith("mbx_"), key1[:12] + "…")
+        check("연결 문구에 키 포함", key1 in connect_text)
+        box = page.locator('[data-act="copy-connect"]').bounding_box()
+        check("열쇠 화면 복사 버튼이 화면 안", bool(box) and box["y"] + box["height"] <= VIEWPORT["height"], f"{box['y']:.0f}+{box['height']:.0f}" if box else "없음")
+        shot(page, args.out, "04-key-issued.png")
+        page.click('[data-act="close-sheet"]')
+        time.sleep(0.25)
+
+        # 비서 2: 오돌2
+        page.click('[data-act="participants"]')
+        page.wait_for_selector("#form-assistant")
+        page.fill("#a-name", "오돌2")
+        page.fill("#a-role", "앱 피드백 담당")
+        page.click('#form-assistant button[type=submit]')
+        page.wait_for_selector("#key-text")
+        key2 = page.locator("#key-text").inner_text().strip()
+        page.click('[data-act="close-sheet"]')
+        check("비서 2명 등록", page.locator(".avatars .a").count() == 2)
+
+        # 사람 글
+        page.fill("#draft", "오돌아, 이번 주 금요일 배포 점검 부탁해. @오돌")
+        page.click("#send")
+        page.wait_for_selector(".msg.me", timeout=10000)
+        time.sleep(0.6)
+        check("사람 글 작성·표시", page.locator(".msg .bubble").count() >= 1)
+        shot(page, args.out, "05-room-human.png")
+
+        # API: 비서가 읽고 답하기
+        st, data = api(args.base, f"/api/rooms/{room_id}/messages?after=0", key=key1)
+        check("비서 API 읽기(200)", st == 200 and data.get("room", {}).get("name") == "금요일 배포 점검", f"status {st}")
+        human_msg_id = data["messages"][-1]["id"] if data.get("messages") else None
+        st2, d2 = api(args.base, f"/api/rooms/{room_id}/messages", "POST",
+                      {"text": "네, 금요일 10시에 점검하겠습니다. 심사 중인 빌드는 건드리지 않을게요.", "reply_to": human_msg_id}, key=key1)
+        check("비서 API 쓰기(201)", st2 == 201 and d2.get("message", {}).get("author") == "오돌", f"status {st2}")
+        st3, d3 = api(args.base, f"/api/rooms/{room_id}/messages", "POST",
+                      {"text": "@다들 저도 확인했어요. 스토어 문구는 제가 볼게요."}, key=key2)
+        check("오돌2 API 쓰기(201)", st3 == 201 and d3.get("message", {}).get("author") == "오돌2", f"status {st3}")
+        st4, d4 = api(args.base, f"/api/rooms/{room_id}/messages", key="mbx_wrong_key_000")
+        check("잘못된 키 401", st4 == 401, f"status {st4}")
+
+        # 폴링 반영
+        page.wait_for_function("document.querySelectorAll('.msg.bot').length >= 2", timeout=12000)
+        time.sleep(0.8)
+        check("4초 폴링으로 비서 답 반영", page.locator(".msg.bot").count() == 2)
+        ids = page.eval_on_selector_all(".msg", "els => els.map(e => e.getAttribute('data-msg'))")
+        print("    DOM message ids:", ids)
+        check("비서 뱃지 표시", page.locator(".pill.badge-bot").count() >= 2)
+        check("답장 인용 표시", page.locator(".reply-quote").count() >= 1)
+        shot(page, args.out, "06-room-bot-replies.png")
+
+        # 참가자 시트
+        page.click('[data-act="participants"]')
+        page.wait_for_selector(".person")
+        time.sleep(0.45)
+        check("참가자 시트에 비서 2명", page.locator(".person").count() == 2)
+        shot(page, args.out, "07-participants.png")
+        page.click('[data-act="close-sheet"]')
+        time.sleep(0.25)
+
+        # 레이아웃: 가로 스크롤/겹침
+        metrics = page.evaluate("""() => {
+          const doc = document.documentElement;
+          const composer = document.querySelector('.composer').getBoundingClientRect();
+          const box = document.querySelector('.messages').getBoundingClientRect();
+          const toolbar = document.querySelector('.room-tools').getBoundingClientRect();
+          const bubbles = Array.from(document.querySelectorAll('.bubble')).map(b => b.getBoundingClientRect());
+          return {
+            scrollW: doc.scrollWidth, clientW: doc.clientWidth,
+            composerBottom: Math.round(composer.bottom), vh: window.innerHeight,
+            messagesTop: Math.round(box.top), messagesBottom: Math.round(box.bottom),
+            toolbarBottom: Math.round(toolbar.bottom),
+            bubbleOverflow: bubbles.filter(b => b.right > doc.clientWidth + 1 || b.left < -1).length,
+            bubbleCount: bubbles.length
+          };
+        }""")
+        check("가로 스크롤 없음", metrics["scrollW"] <= metrics["clientW"] + 1, f'{metrics["scrollW"]}/{metrics["clientW"]}')
+        check("말풍선 화면 밖 넘침 없음", metrics["bubbleOverflow"] == 0, f'{metrics["bubbleCount"]}개 확인')
+        check("작성창 화면 안에 있음", metrics["composerBottom"] <= metrics["vh"] + 1, f'{metrics["composerBottom"]}/{metrics["vh"]}')
+
+        # 스킨 전환 (밤)
+        page.click('[data-act="theme"]')
+        time.sleep(0.4)
+        theme = page.evaluate("document.documentElement.getAttribute('data-theme')")
+        check("스킨 전환", theme == "night", theme)
+        shot(page, args.out, "08-room-night.png")
+        page.click('[data-act="theme"]')
+        page.click('[data-act="theme"]')
+
+        # 게스트 초대
+        page.click('[data-act="participants"]')
+        page.click('[data-act="close-sheet"]')
+        st, room_info = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        invite = room_info.get("room", {}).get("invite_code")
+        guest_ctx = browser.new_context(viewport=VIEWPORT, device_scale_factor=2, is_mobile=True, has_touch=True, locale="ko-KR")
+        guest = guest_ctx.new_page()
+        guest.goto(f"{args.base}/#/join/{room_id}/{invite}", wait_until="networkidle")
+        guest.wait_for_selector("#form-guest", timeout=10000)
+        time.sleep(0.4)
+        shot(guest, args.out, "09-guest-join.png")
+        guest.fill("#g-name", "희연")
+        guest.click('#form-guest button[type=submit]')
+        guest.wait_for_selector(".composer-input textarea", timeout=10000)
+        guest.wait_for_function("document.querySelectorAll('.msg').length >= 3", timeout=10000)
+        check("초대 링크로 게스트 입장", guest.locator(".msg").count() >= 3)
+        guest.fill("#draft", "저도 같이 볼게요!")
+        guest.click("#send")
+        guest.wait_for_selector(".msg.me", timeout=10000)
+        time.sleep(0.5)
+        shot(guest, args.out, "10-guest-room.png")
+        guest_ctx.close()
+
+        # 새로고침 후에도 남아있는지(영속 저장)
+        page.reload(wait_until="networkidle")
+        page.wait_for_selector(".msg", timeout=12000)
+        check("새로고침 후 대화 유지(영속 저장)", page.locator(".msg").count() >= 4, f'{page.locator(".msg").count()}개')
+        shot(page, args.out, "11-reload-persisted.png")
+
+        check("콘솔 오류 없음", len(errors) == 0, f"{len(errors)}건: {errors[:2]}")
+        ctx.close()
+        browser.close()
+
+    # 정리: 테스트 공간 삭제 (요청 시)
+    if space_code and not args.keep:
+        env_path = os.path.join(os.path.dirname(__file__), "..", "..", ".secrets-hq", "env.json")
+        if os.path.exists(env_path):
+            env = json.load(open(env_path))
+            url = f"{env['SUPABASE_URL']}/rest/v1/mailbox_spaces?code=eq.{space_code}"
+            req = urllib.request.Request(url, method="DELETE", headers={
+                "apikey": env["SUPABASE_SECRET_KEY"],
+                "Authorization": f"Bearer {env['SUPABASE_SECRET_KEY']}",
+            })
+            try:
+                with urllib.request.urlopen(req, timeout=30) as res:
+                    print(f"  정리: 테스트 공간 {space_code} 삭제 ({res.status})")
+            except Exception as e:
+                print(f"  정리 실패: {e}")
+
+    passed = sum(1 for _, okk, _ in checks if okk)
+    print(f"\n결과: {passed}/{len(checks)} 통과")
+    if passed != len(checks):
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

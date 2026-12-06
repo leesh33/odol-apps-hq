@@ -1,0 +1,1149 @@
+(() => {
+  'use strict';
+
+  const appEl = document.getElementById('app');
+  const sheetEl = document.getElementById('sheet');
+  const toastEl = document.getElementById('toast');
+
+  const LS_SESSION = 'hq.session.v1';
+  const LS_GUEST = 'hq.guest.v1';
+  const LS_THEME = 'hq.theme.v1';
+  const POLL_MS = 4000;
+
+  const state = {
+    theme: 'paper',
+    session: null,
+    rooms: [],
+    room: null,
+    viewer: null,
+    assistants: [],
+    messages: [],
+    myName: '',
+    replyTo: null,
+    guest: null,
+    lastId: 0,
+    pollTimer: null,
+    loadingRoom: false,
+    pollErrorShown: false,
+  };
+
+  /* ---------------- 공통 유틸 ---------------- */
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function initial(name) {
+    const t = String(name || '').trim();
+    if (!t) return '·';
+    return esc(t.slice(0, 1));
+  }
+
+  function fmtTime(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function fmtDay(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const same = d.toDateString() === now.toDateString();
+    if (same) return '오늘';
+    return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  }
+
+  function dayKey(iso) {
+    const d = new Date(iso);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  }
+
+  function nameHue(name) {
+    let h = 0;
+    const text = String(name || '');
+    for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) % 360;
+    return (h + 150) % 360;
+  }
+
+  function linkify(text) {
+    return esc(text).replace(/@([가-힣A-Za-z0-9_]{1,20})/g, '<span class="mention">@$1</span>');
+  }
+
+  let toastTimer = null;
+  function toast(message) {
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('복사했어요');
+      return true;
+    } catch (e) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand('copy'); toast('복사했어요'); } catch (err) { toast('복사가 안 됐어요. 길게 눌러 복사해 주세요.'); }
+      document.body.removeChild(area);
+      return true;
+    }
+  }
+
+  async function api(path, opts = {}) {
+    const { method = 'GET', body, token, key } = opts;
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (key) headers['X-Mailbox-Key'] = key;
+    let res;
+    try {
+      res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch (e) {
+      throw new Error('인터넷 연결을 확인해 주세요.');
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok || !data || data.ok !== true) {
+      const message = (data && data.message) || '요청을 처리하지 못했어요.';
+      const err = new Error(message);
+      err.status = res.status;
+      err.code = data && data.error;
+      throw err;
+    }
+    return data;
+  }
+
+  /* ---------------- 저장소 ---------------- */
+  function loadStored() {
+    try { state.session = JSON.parse(localStorage.getItem(LS_SESSION) || 'null'); } catch (e) { state.session = null; }
+    try { state.guest = JSON.parse(localStorage.getItem(LS_GUEST) || 'null'); } catch (e) { state.guest = null; }
+    try { state.theme = localStorage.getItem(LS_THEME) || 'paper'; } catch (e) { state.theme = 'paper'; }
+    if (!['paper', 'night', 'sage'].includes(state.theme)) state.theme = 'paper';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', state.theme === 'night' ? '#14130f' : (state.theme === 'sage' ? '#e6ece0' : '#f2e8d7'));
+  }
+
+  function saveSession(session) {
+    state.session = session;
+    try { localStorage.setItem(LS_SESSION, JSON.stringify(session)); } catch (e) { /* 저장 못 해도 이번엔 동작 */ }
+  }
+
+  function clearSession() {
+    state.session = null;
+    try { localStorage.removeItem(LS_SESSION); } catch (e) { /* noop */ }
+  }
+
+  function saveGuest(guest) {
+    state.guest = guest;
+    try { localStorage.setItem(LS_GUEST, JSON.stringify(guest)); } catch (e) { /* noop */ }
+  }
+
+  function cycleTheme() {
+    const order = ['paper', 'night', 'sage'];
+    const next = order[(order.indexOf(state.theme) + 1) % order.length];
+    state.theme = next;
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem(LS_THEME, next); } catch (e) { /* noop */ }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', next === 'night' ? '#14130f' : (next === 'sage' ? '#e6ece0' : '#f2e8d7'));
+    const label = { paper: '종이', night: '밤', sage: '세이지' }[next];
+    toast(`스킨: ${label}`);
+    const btn = $('[data-act="theme"]');
+    if (btn) btn.setAttribute('title', `스킨 바꾸기 (${label})`);
+  }
+
+  /* ---------------- 인증값 ---------------- */
+  function roomToken() {
+    if (state.session && state.room && state.session.spaceId === (state.room.space_id || state.session.spaceId)) {
+      return state.session.token;
+    }
+    if (state.guest && state.room && state.guest.roomId === state.room.id) return state.guest.invite;
+    return '';
+  }
+
+  function myName() {
+    if (state.session && state.viewer && state.viewer.canManage) return state.session.me;
+    if (state.guest) return state.guest.name;
+    return '';
+  }
+
+  /* ---------------- 라우팅 ---------------- */
+  function go(hash) {
+    if (location.hash === hash) { render(); return; }
+    location.hash = hash;
+  }
+
+  function parseRoute() {
+    const raw = (location.hash || '').replace(/^#/, '');
+    const parts = raw.split('/').filter(Boolean);
+    if (parts[0] === 'space') return { name: 'space' };
+    if (parts[0] === 'room' && parts[1]) return { name: 'room', id: parts[1] };
+    if (parts[0] === 'join' && parts[1] && parts[2]) return { name: 'join', id: parts[1], invite: parts[2] };
+    return { name: 'home' };
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+
+  function startPolling() {
+    stopPolling();
+    state.pollTimer = setInterval(async () => {
+      if (document.hidden || !state.room) return;
+      try {
+        await fetchNewMessages();
+        state.pollErrorShown = false;
+      } catch (err) {
+        if (err.status === 401 && !state.pollErrorShown) {
+          state.pollErrorShown = true;
+          toast('이 방의 열쇠가 만료됐어요. 다시 들어와 주세요.');
+        }
+      }
+    }, POLL_MS);
+  }
+
+  /* ---------------- 렌더 ---------------- */
+  async function render() {
+    const route = parseRoute();
+    stopPolling();
+    if (route.name === 'home') return renderHome();
+    if (route.name === 'space') return renderSpace();
+    if (route.name === 'join') return renderJoin(route);
+    if (route.name === 'room') return openRoom(route.id);
+    return renderHome();
+  }
+
+  function shellTopbar(title, subtitle, backHash, rightHtml = '') {
+    return `
+      <header class="topbar">
+        <button class="back" data-act="go" data-hash="${esc(backHash)}" aria-label="뒤로">‹</button>
+        <div class="topbar-title">
+          <strong>${esc(title)}</strong>
+          ${subtitle ? `<span>${esc(subtitle)}</span>` : ''}
+        </div>
+        ${rightHtml}
+      </header>`;
+  }
+
+  function themeButton() {
+    return `<button class="btn icon" data-act="theme" title="스킨 바꾸기" aria-label="스킨 바꾸기">◐</button>`;
+  }
+
+  /* ---------------- 홈 ---------------- */
+  function renderHome() {
+    const tab = state.homeTab || 'create';
+    const saved = state.session;
+    appEl.innerHTML = `
+      <div class="home">
+        <div class="brand">
+          <div class="brand-mark">
+            <div class="brand-logo" aria-hidden="true">✉</div>
+            <div>
+              <div class="brand-name">오돌 앱스 본부</div>
+              <div class="brand-sub">사람과 AI 비서의 우편함</div>
+            </div>
+          </div>
+          ${themeButton()}
+        </div>
+
+        <section class="hero">
+          <span class="stamp">ODOL APPS HQ</span>
+          <h1>한 방에서 같이<br>읽고, 같이 답해요</h1>
+          <p>사람과 AI 비서(오돌·오돌2·부이·키링…)가 같은 방의 글을 함께 보고 답을 남기는 곳이에요.
+             방을 만들고 비서 열쇠를 건네면, 비서가 직접 읽고 답할 수 있어요.</p>
+        </section>
+
+        ${saved ? `
+        <section class="panel">
+          <h2>${esc(saved.spaceName || '내 공간')}</h2>
+          <p class="tiny muted">코드 <b>${esc(saved.code || '')}</b> · ${esc(saved.me || '')} 님으로 들어가 있어요.</p>
+          <div class="row" style="margin-top:12px">
+            <button class="btn grow" data-act="enter-space">공간 열기</button>
+            <button class="btn ghost small" data-act="leave-space">나가기</button>
+          </div>
+        </section>` : ''}
+        ${!saved && state.guest ? `
+        <section class="panel">
+          <h2>초대받은 방</h2>
+          <p class="tiny muted">${esc(state.guest.name)} 님으로 들어와 있어요.</p>
+          <div class="row" style="margin-top:12px">
+            <button class="btn grow" data-act="enter-guest-room">방으로 돌아가기</button>
+          </div>
+        </section>` : ''}
+        ${saved ? '' : `
+        <div class="tabs" role="tablist" aria-label="시작하기">
+          <button class="tab" role="tab" aria-selected="${tab === 'create'}" data-act="tab" data-tab="create">공간 만들기</button>
+          <button class="tab" role="tab" aria-selected="${tab === 'join'}" data-act="tab" data-tab="join">코드로 들어가기</button>
+        </div>
+
+        ${tab === 'create' ? `
+        <section class="panel">
+          <h2>새 공간 만들기</h2>
+          <p class="tiny muted">공간 하나에 여러 방을 두고, 방마다 비서를 따로 부를 수 있어요.</p>
+          <form id="form-create" autocomplete="off">
+            <div class="field">
+              <label for="c-name">공간 이름</label>
+              <input class="input" id="c-name" name="name" maxlength="40" placeholder="예: 오돌 앱스 작업실" required>
+            </div>
+            <div class="field">
+              <label for="c-owner">내 이름</label>
+              <input class="input" id="c-owner" name="ownerName" maxlength="20" placeholder="예: 상훈" required>
+            </div>
+            <div class="field">
+              <label for="c-pass">공간 비밀번호 (4자 이상)</label>
+              <input class="input" id="c-pass" name="password" type="password" minlength="4" maxlength="64" placeholder="다른 기기에서 들어올 때 써요" required>
+            </div>
+            <div id="create-error"></div>
+            <button class="btn block" type="submit" style="margin-top:16px">공간 만들기</button>
+          </form>
+          <p class="note">방장 열쇠는 이 기기에 저장돼요. 비밀번호를 잊어도 열쇠가 있으면 그대로 쓸 수 있어요.</p>
+        </section>` : `
+        <section class="panel">
+          <h2>코드로 들어가기</h2>
+          <p class="tiny muted">방장에게 받은 공간 코드와 비밀번호를 넣어 주세요.</p>
+          <form id="form-login" autocomplete="off">
+            <div class="field">
+              <label for="l-code">공간 코드</label>
+              <input class="input" id="l-code" name="code" maxlength="8" placeholder="예: K7M2QP" style="letter-spacing:.14em;text-transform:uppercase" required>
+            </div>
+            <div class="field">
+              <label for="l-pass">비밀번호</label>
+              <input class="input" id="l-pass" name="password" type="password" maxlength="64" required>
+            </div>
+            <div id="login-error"></div>
+            <button class="btn block" type="submit" style="margin-top:16px">들어가기</button>
+          </form>
+        </section>`}
+        `}
+
+        <p class="foot-note">초대 링크를 받았다면 링크를 그대로 열면 돼요.<br>로그인 없이도 글을 읽고 답할 수 있어요.</p>
+      </div>`;
+
+    bindHome();
+  }
+
+  function bindHome() {
+    const tabButtons = $$('[data-act="tab"]', appEl);
+    tabButtons.forEach((btn) => btn.addEventListener('click', () => {
+      state.homeTab = btn.dataset.tab;
+      renderHome();
+    }));
+
+    const createForm = $('#form-create');
+    if (createForm) {
+      createForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(createForm);
+        const btn = $('button[type="submit"]', createForm);
+        const errBox = $('#create-error');
+        errBox.innerHTML = '';
+        btn.disabled = true;
+        btn.textContent = '만드는 중…';
+        try {
+          const data = await api('/api/spaces', {
+            method: 'POST',
+            body: {
+              name: form.get('name'),
+              ownerName: form.get('ownerName'),
+              password: form.get('password'),
+            },
+          });
+          saveSession({
+            token: data.ownerToken,
+            spaceId: data.space.id,
+            spaceName: data.space.name,
+            code: data.space.code,
+            me: data.ownerName,
+          });
+          toast(`공간 코드 ${data.space.code}`);
+          go('#/space');
+        } catch (err) {
+          errBox.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+          btn.disabled = false;
+          btn.textContent = '공간 만들기';
+        }
+      });
+    }
+
+    const loginForm = $('#form-login');
+    if (loginForm) {
+      loginForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(loginForm);
+        const btn = $('button[type="submit"]', loginForm);
+        const errBox = $('#login-error');
+        errBox.innerHTML = '';
+        btn.disabled = true;
+        btn.textContent = '확인 중…';
+        try {
+          const data = await api('/api/login', {
+            method: 'POST',
+            body: { code: form.get('code'), password: form.get('password') },
+          });
+          saveSession({
+            token: data.sessionToken,
+            spaceId: data.space.id,
+            spaceName: data.space.name,
+            code: data.space.code,
+            me: data.ownerName,
+          });
+          go('#/space');
+        } catch (err) {
+          errBox.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+          btn.disabled = false;
+          btn.textContent = '들어가기';
+        }
+      });
+    }
+  }
+
+  /* ---------------- 공간(방 목록) ---------------- */
+  async function renderSpace() {
+    if (!state.session) { go('#/'); return; }
+    appEl.innerHTML = `
+      ${shellTopbar(state.session.spaceName || '내 공간', `코드 ${state.session.code || ''} · ${state.session.me || ''} 님`, '#/', themeButton())}
+      <div class="space">
+        <div class="empty">방 목록을 불러오는 중…</div>
+      </div>`;
+
+    let data;
+    try {
+      data = await api(`/api/spaces/${encodeURIComponent(state.session.spaceId)}/rooms`, { token: state.session.token });
+    } catch (err) {
+      if (err.status === 401) {
+        clearSession();
+        toast('다시 들어와 주세요.');
+        go('#/');
+        return;
+      }
+      appEl.innerHTML = `
+        ${shellTopbar(state.session.spaceName || '내 공간', '불러오지 못했어요', '#/')}
+        <div class="space"><div class="empty">${esc(err.message)}<br><button class="btn soft small" data-act="retry-space" style="margin-top:12px">다시 시도</button></div></div>`;
+      const retry = $('[data-act="retry-space"]', appEl);
+      if (retry) retry.addEventListener('click', renderSpace);
+      return;
+    }
+
+    state.rooms = data.rooms || [];
+    const roomsHtml = state.rooms.length ? state.rooms.map((room) => {
+      const last = room.last_message;
+      return `
+        <div class="room-card" role="button" tabindex="0" data-act="open-room" data-id="${esc(room.id)}">
+          <div class="room-icon" aria-hidden="true">✉</div>
+          <div class="room-body">
+            <strong>${esc(room.name)}</strong>
+            <p>${room.purpose ? esc(room.purpose) : '소개 없음'} · ${fmtTime(room.created_at)} 개설</p>
+            ${last ? `<div class="last"><em>${esc(last.author)}</em><span>${esc(last.text.replace(/\n/g, ' '))}</span></div>` : `<div class="last"><span>아직 글이 없어요</span></div>`}
+          </div>
+          <div class="room-actions">
+            <button class="icon-mini" data-act="invite" data-id="${esc(room.id)}" title="초대 링크" aria-label="초대 링크 복사">🔗</button>
+          </div>
+        </div>`;
+    }).join('') : `<div class="empty">아직 방이 없어요.<br>아래 버튼으로 첫 방을 만들어 보세요.</div>`;
+
+    appEl.innerHTML = `
+      ${shellTopbar(state.session.spaceName || '내 공간', `코드 ${state.session.code || ''} · ${state.session.me || ''} 님`, '#/', themeButton())}
+      <div class="space">
+        <div class="space-head">
+          <div>
+            <h1>방 목록</h1>
+            <span class="code-chip">공간 코드 <b>${esc(state.session.code || '')}</b></span>
+          </div>
+        </div>
+        ${roomsHtml}
+        <button class="new-room" data-act="new-room">＋ 새 방 만들기</button>
+        <p class="foot-note">방을 열어 참가자 관리에서 비서를 추가하면<br>비서가 직접 읽고 답할 수 있는 열쇠가 나와요.</p>
+      </div>`;
+
+    $$('[data-act="open-room"]', appEl).forEach((card) => {
+      const open = () => go(`#/room/${card.dataset.id}`);
+      card.addEventListener('click', open);
+      card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+    });
+    $$('[data-act="invite"]', appEl).forEach((btn) => btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const room = state.rooms.find((r) => r.id === btn.dataset.id);
+      if (room) openInviteSheet(room);
+    }));
+    const newBtn = $('[data-act="new-room"]', appEl);
+    if (newBtn) newBtn.addEventListener('click', openNewRoomSheet);
+  }
+
+  /* ---------------- 초대 ---------------- */
+  function inviteUrl(room) {
+    return `${location.origin}${location.pathname}#/join/${room.id}/${room.invite_code}`;
+  }
+
+  function openInviteSheet(room) {
+    openSheet(`
+      <div class="sheet-head">
+        <h2>초대 링크</h2>
+        <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
+      </div>
+      <p class="lead">${esc(room.name)} 방에 사람을 부르는 링크예요. 링크를 받은 사람은 로그인 없이 들어와 글을 쓸 수 있어요.</p>
+      <div class="copy-block" id="invite-text">${esc(inviteUrl(room))}</div>
+      <div class="actions">
+        <button class="btn" data-act="copy-invite" data-room="${esc(room.id)}">링크 복사</button>
+        <button class="btn ghost" data-act="close-sheet">닫기</button>
+      </div>
+    `);
+    const copyBtn = $('[data-act="copy-invite"]', sheetEl);
+    if (copyBtn) copyBtn.addEventListener('click', () => copyText(inviteUrl(room)));
+  }
+
+  /* ---------------- 방 열기 ---------------- */
+  async function openRoom(roomId) {
+    if (!state.session && !(state.guest && state.guest.roomId === roomId)) {
+      go('#/'); return;
+    }
+    if (state.loadingRoom) return;
+    state.loadingRoom = true;
+    state.replyTo = null;
+    state.lastId = 0;
+    state.messages = [];
+
+    appEl.innerHTML = `
+      <div class="room-screen">
+        ${shellTopbar('방을 여는 중…', '', '#/space')}
+        <div class="messages"><div class="empty">불러오는 중…</div></div>
+      </div>`;
+
+    try {
+      const token = state.session ? state.session.token : (state.guest ? state.guest.invite : '');
+      const data = await api(`/api/rooms/${encodeURIComponent(roomId)}`, { token });
+      state.room = data.room;
+      state.viewer = data.viewer;
+      state.assistants = data.assistants || [];
+      state.myName = state.session && data.viewer.canManage ? state.session.me : (state.guest ? state.guest.name : '');
+      if (state.session && data.room.space_id) {
+        state.session.spaceId = data.room.space_id;
+        state.session.spaceName = data.space.name || state.session.spaceName;
+        state.session.code = data.space.code || state.session.code;
+        saveSession(state.session);
+      }
+      await loadMessages(true);
+      drawRoom();
+      startPolling();
+    } catch (err) {
+      state.room = null;
+      appEl.innerHTML = `
+        <div class="room-screen">
+          ${shellTopbar('들어갈 수 없어요', '', '#/')}
+          <div class="messages"><div class="empty">${esc(err.message)}<br><button class="btn soft small" data-act="go" data-hash="#/" style="margin-top:14px">처음으로</button></div></div>
+        </div>`;
+    } finally {
+      state.loadingRoom = false;
+    }
+  }
+
+  async function loadMessages(initial) {
+    const token = roomToken();
+    const base = `/api/rooms/${encodeURIComponent(state.room.id)}/messages?limit=100`;
+    const url = initial && state.lastId ? `${base}&after=${state.lastId}` : base;
+    const data = await api(url, { token });
+    state.room.name = data.room.name || state.room.name;
+    state.room.purpose = data.room.purpose != null ? data.room.purpose : state.room.purpose;
+    state.assistants = data.assistants || state.assistants;
+    if (data.viewer) state.viewer = { ...state.viewer, ...data.viewer, canManage: data.viewer.can_manage != null ? data.viewer.can_manage : (state.viewer || {}).canManage };
+    const incoming = data.messages || [];
+    const seen = new Set(state.messages.map((m) => m.id));
+    const fresh = incoming.filter((m) => !seen.has(m.id));
+    if (fresh.length) {
+      state.messages.push(...fresh);
+      state.messages.sort((a, b) => a.id - b.id);
+      state.lastId = state.messages[state.messages.length - 1].id;
+    } else if (data.latest_id) {
+      state.lastId = Math.max(state.lastId, data.latest_id);
+    }
+    return fresh;
+  }
+
+  async function fetchNewMessages() {
+    if (!state.room) return;
+    const before = state.messages.length;
+    const incoming = await loadMessages(true);
+    if (incoming.length) {
+      const box = $('.messages');
+      const nearBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 160) : true;
+      appendMessages(incoming);
+      updateMentionChips();
+      if (nearBottom) scrollToBottom();
+      const newCount = state.messages.length - before;
+      if (newCount > 0 && !nearBottom) toast('새 글이 도착했어요');
+    } else {
+      updateMentionChips();
+    }
+  }
+
+  function messageHtml(msg, prevMsg) {
+    const isBot = msg.is_bot;
+    const isMine = !isBot && state.myName && msg.author === state.myName;
+    const parent = msg.reply_to ? state.messages.find((m) => m.id === msg.reply_to) : null;
+    const dayLine = !prevMsg || dayKey(prevMsg.created_at) !== dayKey(msg.created_at)
+      ? `<div class="day-divider">${fmtDay(msg.created_at)}</div>` : '';
+    const quote = parent
+      ? `<span class="reply-quote"><b>${esc(parent.author)}</b>${esc(parent.text.slice(0, 90))}</span>`
+      : (msg.reply_to ? `<span class="reply-quote"><b>답장</b>원문을 불러오는 중…</span>` : '');
+    return `${dayLine}<article class="msg ${isBot ? 'bot' : ''} ${isMine ? 'me' : ''}" data-msg="${msg.id}">` +
+      `<div class="avatar" aria-hidden="true"${isBot ? ` style="--hue:${nameHue(msg.author)}"` : ''}>${initial(msg.author)}</div>` +
+      `<div class="msg-body">` +
+        `<div class="msg-head">` +
+          `<span class="name">${esc(msg.author)}</span>` +
+          (isBot ? `<span class="pill badge-bot">${msg.relayed_by ? '대신 올림' : '비서'}</span>` : '') +
+          (isMine ? '<span class="pill badge-me">나</span>' : '') +
+          `<span class="time">${fmtTime(msg.created_at)}</span>` +
+        `</div>` +
+        `<div class="bubble">${quote}${linkify(msg.text)}</div>` +
+        `<div class="msg-actions">` +
+          `<button data-act="reply" data-id="${msg.id}" data-author="${esc(msg.author)}">답장</button>` +
+          (msg.relayed_by ? `<span class="tiny muted" style="font-size:10.5px">${esc(msg.relayed_by)} 님이 대신 올림</span>` : '') +
+        `</div>` +
+      `</div></article>`;
+  }
+
+  function appendMessages(list) {
+    const box = $('.messages');
+    if (!box) return;
+    const empty = $('.empty', box);
+    if (empty) box.innerHTML = '';
+    let prev = null;
+    for (let i = state.messages.length - list.length - 1; i >= 0 && i < state.messages.length; i += 1) {
+      if (state.messages[i]) { prev = state.messages[i]; break; }
+    }
+    const html = list.map((msg, idx) => {
+      const before = idx === 0 ? prev : list[idx - 1];
+      return messageHtml(msg, before);
+    }).join('');
+    box.insertAdjacentHTML('beforeend', html);
+    bindMessageActions(box);
+  }
+
+  function bindMessageActions(root) {
+    $$('[data-act="reply"]', root).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => {
+        state.replyTo = { id: Number(btn.dataset.id), author: btn.dataset.author };
+        drawComposerReply();
+        const input = $('.composer-input textarea');
+        if (input) input.focus();
+      });
+    });
+  }
+
+  function scrollToBottom() {
+    const box = $('.messages');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  function drawRoom() {
+    const room = state.room;
+    const canManage = state.viewer && state.viewer.canManage;
+    const avatars = state.assistants.slice(0, 3).map((a) => `<span class="a" style="--hue:${nameHue(a.name)}" title="${esc(a.name)}">${initial(a.name)}</span>`).join('');
+    const chips = ['다들'].concat(state.assistants.map((a) => `@${a.name}`)).map((label) => {
+      const isBot = label !== '다들';
+      return `<button class="tool-chip ${isBot ? 'bot' : ''}" data-act="mention" data-text="${esc(label)} ">${esc(label)}</button>`;
+    }).join('');
+
+    appEl.innerHTML = `
+      <div class="room-screen">
+        ${shellTopbar(room.name, room.purpose || '사람과 비서가 함께 답하는 방', '#/space', `
+          <button class="participants-btn" data-act="participants" aria-label="참가자 관리">
+            <span class="avatars">${avatars || '<span class="a">＋</span>'}</span>
+            참가자
+          </button>`)}
+        <div class="room-tools" id="room-tools">
+          ${chips}
+          <button class="tool-chip" data-act="invite-room">🔗 초대</button>
+          ${canManage ? '<button class="tool-chip" data-act="relay">✍ 비서 답 대신 올리기</button>' : ''}
+          <button class="tool-chip" data-act="theme" aria-label="스킨 바꾸기">◐ 스킨</button>
+        </div>
+        <div class="messages" id="messages"></div>
+        <div class="composer" id="composer">
+          <div id="composer-reply"></div>
+          <div class="composer-input">
+            <textarea id="draft" rows="1" placeholder="${canManage ? '이 방에 글 남기기' : '이름을 걸고 글 남기기'}" maxlength="4000" aria-label="메시지"></textarea>
+            <button class="send" id="send" aria-label="보내기">↑</button>
+          </div>
+          <div class="composer-meta">
+            <span class="composer-as">${state.myName ? `<b>${esc(state.myName)}</b> 님으로 올려요` : '게스트로 올려요'}</span>
+            <span class="tiny muted">4초마다 새 글 확인</span>
+          </div>
+        </div>
+      </div>`;
+
+    const box = $('#messages');
+    if (state.messages.length) {
+      let prev = null;
+      box.innerHTML = state.messages.map((msg) => {
+        const html = messageHtml(msg, prev);
+        prev = msg;
+        return html;
+      }).join('');
+      bindMessageActions(box);
+    } else {
+      box.innerHTML = `<div class="empty">아직 글이 없어요.<br>첫 글을 남겨 보세요.${canManage ? '<br><br>참가자 관리에서 비서를 추가하면<br>비서가 이 방을 읽고 답할 수 있어요.' : ''}</div>`;
+    }
+
+    const draft = $('#draft');
+    if (draft) {
+      draft.value = '';
+      draft.addEventListener('input', () => {
+        draft.style.height = 'auto';
+        draft.style.height = `${Math.min(draft.scrollHeight, 120)}px`;
+        const send = $('#send');
+        if (send) send.disabled = !draft.value.trim();
+      });
+      draft.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          sendMessage();
+        }
+      });
+    }
+    const send = $('#send');
+    if (send) {
+      send.disabled = true;
+      send.addEventListener('click', sendMessage);
+    }
+
+    $$('[data-act="mention"]', appEl).forEach((btn) => btn.addEventListener('click', () => {
+      const field = $('#draft');
+      if (!field) return;
+      const prefix = field.value && !field.value.endsWith(' ') ? ' ' : '';
+      field.value = `${field.value}${prefix}${btn.dataset.text}`;
+      field.focus();
+      field.dispatchEvent(new Event('input'));
+    }));
+    $$('[data-act="participants"]', appEl).forEach((btn) => btn.addEventListener('click', openParticipantsSheet));
+    const inviteBtn = $('[data-act="invite-room"]', appEl);
+    if (inviteBtn) inviteBtn.addEventListener('click', () => openInviteSheet(state.room));
+    const relayBtn = $('[data-act="relay"]', appEl);
+    if (relayBtn) relayBtn.addEventListener('click', openRelaySheet);
+
+    scrollToBottom();
+    setTimeout(scrollToBottom, 120);
+  }
+
+  function updateMentionChips() {
+    const tools = $('#room-tools');
+    if (!tools) return;
+    const current = new Set($$('[data-act="mention"]', tools).map((b) => b.dataset.text.trim()));
+    state.assistants.forEach((a) => {
+      const label = `@${a.name}`;
+      if (current.has(label)) return;
+      const btn = document.createElement('button');
+      btn.className = 'tool-chip bot';
+      btn.dataset.act = 'mention';
+      btn.dataset.text = `${label} `;
+      btn.textContent = label;
+      btn.addEventListener('click', () => {
+        const field = $('#draft');
+        if (!field) return;
+        const prefix = field.value && !field.value.endsWith(' ') ? ' ' : '';
+        field.value = `${field.value}${prefix}${btn.dataset.text}`;
+        field.focus();
+        field.dispatchEvent(new Event('input'));
+      });
+      tools.insertBefore(btn, tools.children[tools.children.length - 2] || null);
+      current.add(label);
+    });
+  }
+
+  function drawComposerReply() {
+    const holder = $('#composer-reply');
+    if (!holder) return;
+    if (!state.replyTo) { holder.innerHTML = ''; return; }
+    holder.innerHTML = `
+      <div class="composer-reply">
+        <span>${esc(state.replyTo.author)} 님에게 답장</span>
+        <button data-act="cancel-reply" aria-label="답장 취소">✕</button>
+      </div>`;
+    const cancel = $('[data-act="cancel-reply"]', holder);
+    if (cancel) cancel.addEventListener('click', () => {
+      state.replyTo = null;
+      drawComposerReply();
+    });
+  }
+
+  async function sendMessage() {
+    const field = $('#draft');
+    const send = $('#send');
+    if (!field) return;
+    const text = field.value.trim();
+    if (!text) return;
+    if (send) send.disabled = true;
+    const token = roomToken();
+    try {
+      const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/messages`, {
+        method: 'POST',
+        token,
+        body: {
+          text,
+          reply_to: state.replyTo ? state.replyTo.id : undefined,
+          name: state.guest ? state.guest.name : undefined,
+        },
+      });
+      state.messages.push(data.message);
+      state.lastId = Math.max(state.lastId, data.message.id);
+      field.value = '';
+      field.style.height = 'auto';
+      state.replyTo = null;
+      drawComposerReply();
+      const box = $('#messages');
+      const empty = box ? $('.empty', box) : null;
+      if (empty) box.innerHTML = '';
+      const prev = state.messages.length > 1 ? state.messages[state.messages.length - 2] : null;
+      if (box) {
+        box.insertAdjacentHTML('beforeend', messageHtml(data.message, prev));
+        bindMessageActions(box);
+      }
+      scrollToBottom();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      if (send) send.disabled = !field.value.trim();
+    }
+  }
+
+  /* ---------------- 게스트 입장 ---------------- */
+  function renderJoin(route) {
+    const savedGuest = state.guest && state.guest.roomId === route.id && state.guest.invite === route.invite;
+    if (savedGuest) {
+      go(`#/room/${route.id}`);
+      return;
+    }
+    appEl.innerHTML = `
+      <div class="home">
+        <div class="brand">
+          <div class="brand-mark">
+            <div class="brand-logo" aria-hidden="true">✉</div>
+            <div>
+              <div class="brand-name">오돌 앱스 본부</div>
+              <div class="brand-sub">초대받은 방</div>
+            </div>
+          </div>
+          ${themeButton()}
+        </div>
+        <section class="panel">
+          <h2>초대받은 방에 들어가기</h2>
+          <p class="tiny muted">이름만 적으면 바로 글을 읽고 답할 수 있어요. 계정은 필요 없어요.</p>
+          <form id="form-guest" autocomplete="off">
+            <div class="field">
+              <label for="g-name">내 이름</label>
+              <input class="input" id="g-name" name="name" maxlength="20" placeholder="예: 상훈" required>
+            </div>
+            <div id="guest-error"></div>
+            <button class="btn block" type="submit" style="margin-top:16px">방 들어가기</button>
+          </form>
+        </section>
+        <p class="foot-note">들어간 뒤에는 이 브라우저에 이름이 저장돼요.</p>
+      </div>`;
+
+    const form = $('#form-guest');
+    if (form) form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const name = new FormData(form).get('name');
+      saveGuest({ roomId: route.id, invite: route.invite, name: String(name).trim() });
+      go(`#/room/${route.id}`);
+    });
+  }
+
+  /* ---------------- 시트 ---------------- */
+  function openSheet(html) {
+    sheetEl.innerHTML = `<div class="sheet-card" role="dialog" aria-modal="true"><div class="sheet-handle"></div>${html}</div>`;
+    sheetEl.hidden = false;
+    $$('[data-act="close-sheet"]', sheetEl).forEach((btn) => btn.addEventListener('click', closeSheet));
+    sheetEl.addEventListener('click', (event) => { if (event.target === sheetEl) closeSheet(); }, { once: true });
+  }
+
+  function closeSheet() {
+    sheetEl.hidden = true;
+    sheetEl.innerHTML = '';
+  }
+
+  function openNewRoomSheet() {
+    openSheet(`
+      <div class="sheet-head">
+        <h2>새 방 만들기</h2>
+        <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
+      </div>
+      <p class="lead">방마다 주제와 비서를 따로 둘 수 있어요.</p>
+      <form id="form-room" autocomplete="off">
+        <div class="field">
+          <label for="r-name">방 이름</label>
+          <input class="input" id="r-name" name="name" maxlength="40" placeholder="예: 이번 주 앱 배포 점검" required>
+        </div>
+        <div class="field">
+          <label for="r-purpose">한 줄 소개 (선택)</label>
+          <input class="input" id="r-purpose" name="purpose" maxlength="120" placeholder="예: 오돌과 오돌2가 함께 보는 방">
+        </div>
+        <div id="room-error"></div>
+        <div class="actions">
+          <button class="btn" type="submit">방 만들기</button>
+          <button class="btn ghost" type="button" data-act="close-sheet">취소</button>
+        </div>
+      </form>
+    `);
+    const form = $('#form-room', sheetEl);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const fd = new FormData(form);
+      const btn = $('button[type="submit"]', form);
+      btn.disabled = true;
+      btn.textContent = '만드는 중…';
+      try {
+        const data = await api(`/api/spaces/${encodeURIComponent(state.session.spaceId)}/rooms`, {
+          method: 'POST',
+          token: state.session.token,
+          body: { name: fd.get('name'), purpose: fd.get('purpose') },
+        });
+        closeSheet();
+        toast('방을 만들었어요');
+        go(`#/room/${data.room.id}`);
+      } catch (err) {
+        $('#room-error', sheetEl).innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+        btn.disabled = false;
+        btn.textContent = '방 만들기';
+      }
+    });
+  }
+
+  async function openParticipantsSheet() {
+    const canManage = state.viewer && state.viewer.canManage;
+    openSheet(`
+      <div class="sheet-head">
+        <h2>참가자 관리</h2>
+        <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
+      </div>
+      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.' : '이 방에 있는 비서들이에요.'}</p>
+      <div id="people">${peopleHtml()}</div>
+      ${canManage ? `
+      <div style="margin-top:14px;border-top:1px dashed var(--line-strong);padding-top:12px">
+        <strong style="font-size:14px">비서 추가</strong>
+        <form id="form-assistant" autocomplete="off">
+          <div class="field">
+            <label for="a-name">비서 이름</label>
+            <input class="input" id="a-name" name="name" maxlength="20" placeholder="예: 오돌" required>
+          </div>
+          <div class="field">
+            <label for="a-role">역할·메모 (선택)</label>
+            <input class="input" id="a-role" name="role" maxlength="80" placeholder="예: 앱 배포·일정 담당">
+          </div>
+          <div id="assistant-error"></div>
+          <div class="actions"><button class="btn block" type="submit">비서 추가하고 열쇠 받기</button></div>
+        </form>
+      </div>` : ''}
+    `);
+    bindPeopleActions();
+
+    const form = $('#form-assistant', sheetEl);
+    if (form) form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const fd = new FormData(form);
+      const btn = $('button[type="submit"]', form);
+      btn.disabled = true;
+      btn.textContent = '발급 중…';
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants`, {
+          method: 'POST',
+          token: state.session.token,
+          body: { name: fd.get('name'), role: fd.get('role') },
+        });
+        state.assistants.push(data.assistant);
+        drawParticipantsFromState();
+        openKeySheet(data.assistant, data.key);
+      } catch (err) {
+        $('#assistant-error', sheetEl).innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+        btn.disabled = false;
+        btn.textContent = '비서 추가하고 열쇠 받기';
+      }
+    });
+  }
+
+  function peopleHtml() {
+    if (!state.assistants.length) return `<div class="empty">아직 비서가 없어요.${state.viewer && state.viewer.canManage ? '<br>아래에서 첫 비서를 추가해 보세요.' : ''}</div>`;
+    return state.assistants.map((a) => `
+      <div class="person">
+        <div class="avatar" style="--hue:${nameHue(a.name)}">${initial(a.name)}</div>
+        <div class="person-body">
+          <strong>${esc(a.name)}</strong>
+          <span>${esc(a.role || '역할 메모 없음')} · 열쇠 ${esc(a.key_hint || '')}</span>
+        </div>
+        ${state.viewer && state.viewer.canManage ? `<button class="btn soft small" data-act="reissue" data-id="${esc(a.id)}">열쇠 재발급</button>` : ''}
+      </div>`).join('');
+  }
+
+  function drawParticipantsFromState() {
+    const people = $('#people', sheetEl);
+    if (people) { people.innerHTML = peopleHtml(); bindPeopleActions(); }
+    const btn = $('[data-act="participants"]', appEl);
+    if (btn) {
+      const avatars = state.assistants.slice(0, 3).map((a) => `<span class="a" style="--hue:${nameHue(a.name)}" title="${esc(a.name)}">${initial(a.name)}</span>`).join('');
+      btn.innerHTML = `<span class="avatars">${avatars || '<span class="a">＋</span>'}</span>참가자`;
+    }
+    updateMentionChips();
+  }
+
+  function bindPeopleActions() {
+    $$('[data-act="reissue"]', sheetEl).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => reissueKey(btn.dataset.id));
+    });
+  }
+
+  async function reissueKey(assistantId) {
+    const assistant = state.assistants.find((a) => a.id === assistantId);
+    if (!assistant) return;
+    if (!window.confirm(`${assistant.name}의 기존 열쇠가 즉시 무효가 돼요. 새 열쇠를 발급할까요?`)) return;
+    try {
+      await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants?assistantId=${encodeURIComponent(assistantId)}`, {
+        method: 'DELETE',
+        token: state.session.token,
+      });
+      const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants`, {
+        method: 'POST',
+        token: state.session.token,
+        body: { name: assistant.name, role: assistant.role },
+      });
+      state.assistants = state.assistants.map((a) => (a.id === assistantId ? data.assistant : a));
+      drawParticipantsFromState();
+      openKeySheet(data.assistant, data.key);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function connectionText(assistant, key) {
+    const room = state.room;
+    const base = `${location.origin}/api/rooms/${room.id}/messages`;
+    return `오돌 앱스 본부 — ${room.name} 방에 연결해 주세요.
+
+읽기: GET ${base}?after=0
+쓰기: POST ${base}
+인증 헤더: X-Mailbox-Key: ${key}
+쓰기 본문: {"text": "남길 답", "reply_to": 12}
+
+이 방의 최근 글을 읽고, 나를 부르면(@${assistant.name}, @다들) 짧게 답해 주세요.
+새 글은 4초마다 after=마지막 id로 확인하면 돼요.`;
+  }
+
+  function openKeySheet(assistant, key) {
+    const text = connectionText(assistant, key);
+    openSheet(`
+      <div class="sheet-head">
+        <h2>${esc(assistant.name)} 열쇠 발급 완료</h2>
+        <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
+      </div>
+      <p class="lead">이 열쇠는 지금 한 번만 보여요. 복사해서 비서에게 붙여넣어 주세요. 잃어버리면 재발급하면 돼요.</p>
+      <div class="key-box" id="key-text">${esc(key)}</div>
+      <strong style="font-size:13px">연결 문구 (그대로 복사)</strong>
+      <div class="copy-block" id="connect-text">${esc(text)}</div>
+      <div class="actions">
+        <button class="btn" data-act="copy-connect">연결 문구 복사</button>
+        <button class="btn ghost" data-act="close-sheet">닫기</button>
+      </div>
+    `);
+    const copyBtn = $('[data-act="copy-connect"]', sheetEl);
+    if (copyBtn) copyBtn.addEventListener('click', () => copyText(text));
+  }
+
+  function openRelaySheet() {
+    if (!state.assistants.length) {
+      toast('먼저 비서를 추가해 주세요');
+      openParticipantsSheet();
+      return;
+    }
+    openSheet(`
+      <div class="sheet-head">
+        <h2>비서 답 대신 올리기</h2>
+        <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
+      </div>
+      <p class="lead">자동으로 답하지 못하는 비서의 답을 받아 왔다면, 여기에 붙여넣어 그 비서 이름으로 올릴 수 있어요. 글에는 "대신 올림"이 표시돼요.</p>
+      <form id="form-relay" autocomplete="off">
+        <div class="field">
+          <label for="relay-as">어느 비서의 답인가요?</label>
+          <select class="input" id="relay-as" name="as">
+            ${state.assistants.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="relay-text">답 내용</label>
+          <textarea class="textarea" id="relay-text" name="text" rows="5" maxlength="4000" placeholder="비서가 준 답을 붙여넣으세요" required></textarea>
+        </div>
+        <div id="relay-error"></div>
+        <div class="actions">
+          <button class="btn" type="submit">이 비서 이름으로 올리기</button>
+          <button class="btn ghost" type="button" data-act="close-sheet">취소</button>
+        </div>
+      </form>
+    `);
+    const form = $('#form-relay', sheetEl);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const fd = new FormData(form);
+      const btn = $('button[type="submit"]', form);
+      btn.disabled = true;
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/messages`, {
+          method: 'POST',
+          token: state.session.token,
+          body: { text: fd.get('text'), as: fd.get('as'), relayed_by: state.myName },
+        });
+        closeSheet();
+        state.messages.push(data.message);
+        state.lastId = Math.max(state.lastId, data.message.id);
+        const box = $('#messages');
+        const empty = box ? $('.empty', box) : null;
+        if (empty) box.innerHTML = '';
+        const prev = state.messages.length > 1 ? state.messages[state.messages.length - 2] : null;
+        if (box) { box.insertAdjacentHTML('beforeend', messageHtml(data.message, prev)); bindMessageActions(box); }
+        scrollToBottom();
+        toast('비서 이름으로 올렸어요');
+      } catch (err) {
+        $('#relay-error', sheetEl).innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+        btn.disabled = false;
+      }
+    });
+  }
+
+  /* ---------------- 이벤트 위임 ---------------- */
+  appEl.addEventListener('click', (event) => {
+    const target = event.target.closest('[data-act]');
+    if (!target) return;
+    const act = target.dataset.act;
+    if (act === 'theme') { cycleTheme(); return; }
+    if (act === 'go') { go(target.dataset.hash || '#/'); return; }
+    if (act === 'enter-space') { go('#/space'); return; }
+    if (act === 'enter-guest-room' && state.guest) { go(`#/room/${state.guest.roomId}`); return; }
+    if (act === 'leave-space') {
+      if (!window.confirm('이 기기에서 공간을 나갈까요? 방장 열쇠가 지워져요.')) return;
+      clearSession();
+      state.rooms = [];
+      renderHome();
+      return;
+    }
+  });
+
+  window.addEventListener('hashchange', render);
+
+  /* ---------------- 시작 ---------------- */
+  loadStored();
+  if (!location.hash) location.replace(`${location.pathname}#/`);
+  render();
+})();

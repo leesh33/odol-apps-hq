@@ -1,0 +1,14 @@
+{
+  "name": "odol-apps-hq",
+  "version": "1.0.0",
+  "private": true,
+  "description": "오돌 앱스 본부 — 사람과 AI 비서가 한 방에서 읽고 답하는 우편함",
+  "scripts": {
+    "dev": "node tests/dev-server.mjs 8791",
+    "test:api": "node tests/api.test.mjs",
+    "test:e2e": "python3 tests/e2e.py"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
