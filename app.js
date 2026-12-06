@@ -928,12 +928,12 @@
           <div class="composer-input">
             <button class="attach" id="attach" type="button" aria-label="사진·영상 첨부" title="사진·영상 첨부">📎</button>
             <textarea id="draft" rows="1" placeholder="${canManage ? '이 방에 글 남기기' : '이름을 걸고 글 남기기'}" maxlength="4000" aria-label="메시지"></textarea>
-            <button class="send" id="send" aria-label="보내기">↑</button>
+            <button class="send" id="send" aria-label="보내기" title="보내기 (Enter는 줄바꿈)">↑</button>
           </div>
           <input type="file" id="file-input" accept="image/*,video/*" multiple hidden>
           <div class="composer-meta">
             <span class="composer-as">${state.myName ? `<b>${esc(state.myName)}</b> 님으로 올려요` : '게스트로 올려요'}</span>
-            <span class="tiny muted">사진·영상 50MB · 4초마다 확인</span>
+            <span class="tiny muted">Enter는 줄바꿈 · 사진·영상 50MB</span>
           </div>
         </div>
       </div>`;
@@ -962,12 +962,6 @@
         draft.style.height = 'auto';
         draft.style.height = `${Math.min(draft.scrollHeight, 120)}px`;
         updateSendState();
-      });
-      draft.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-          event.preventDefault();
-          sendMessage();
-        }
       });
       draft.addEventListener('paste', (event) => {
         const files = Array.from((event.clipboardData && event.clipboardData.files) || []);

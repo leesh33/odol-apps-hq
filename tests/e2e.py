@@ -132,6 +132,23 @@ def main():
         check("사람 글 작성·표시", page.locator(".msg .bubble").count() >= 1)
         shot(page, args.out, "05-room-human.png")
 
+        # Enter는 줄바꿈, 보내기 버튼만 전송
+        before_count = page.locator(".msg").count()
+        page.click("#draft")
+        page.keyboard.type("첫 줄")
+        page.keyboard.press("Enter")
+        page.keyboard.type("둘째 줄")
+        time.sleep(0.4)
+        draft_value = page.input_value("#draft")
+        check("Enter는 줄바꿈(전송 안 됨)", "\n" in draft_value and page.locator(".msg").count() == before_count, draft_value.replace("\n", "⏎"))
+        send_enabled = page.evaluate("() => !document.getElementById('send').disabled")
+        check("입력 중 보내기 버튼 활성", send_enabled)
+        page.click("#send")
+        page.wait_for_function(f"() => document.querySelectorAll('.msg').length > {before_count}", timeout=10000)
+        last_text = page.locator(".msg .bubble").last.inner_text()
+        check("보내기 버튼으로 전송(줄바꿈 유지)", "첫 줄" in last_text and "둘째 줄" in last_text)
+        shot(page, args.out, "05b-enter-newline.png")
+
         # API: 비서가 읽고 답하기
         st, data = api(args.base, f"/api/rooms/{room_id}/messages?after=0", key=key1)
         check("비서 API 읽기(200)", st == 200 and data.get("room", {}).get("name") == "금요일 배포 점검", f"status {st}")
