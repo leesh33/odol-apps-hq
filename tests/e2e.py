@@ -100,7 +100,7 @@ def main():
         page.fill("#a-role", "일정·배포 담당")
         page.click('#form-assistant button[type=submit]')
         page.wait_for_selector("#key-text")
-        time.sleep(0.45)
+        time.sleep(1.0)
         key1 = page.locator("#key-text").inner_text().strip()
         connect_text = page.locator("#connect-text").inner_text()
         check("비서 열쇠 1회 표시", key1.startswith("mbx_"), key1[:12] + "…")
@@ -156,7 +156,7 @@ def main():
         # 참가자 시트
         page.click('[data-act="participants"]')
         page.wait_for_selector(".person")
-        time.sleep(0.45)
+        time.sleep(1.0)
         check("참가자 시트에 비서 2명", page.locator(".person").count() == 2)
         shot(page, args.out, "07-participants.png")
         page.click('[data-act="close-sheet"]')
