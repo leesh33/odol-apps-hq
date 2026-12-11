@@ -637,7 +637,7 @@
         : (parent.kind === 'video' ? '🎬 영상' : (parent.kind === 'image' ? '📷 사진' : '')))
       : '';
     return `<button class="reply-quote" type="button" data-act="scroll-to" data-id="${esc(msg.reply_to)}">` +
-      `<b>${esc(parent ? parent.author : '답장')}</b>` +
+      `<b>${esc(parent ? parent.author : '답장')}<span class="reply-id">#${esc(msg.reply_to)}</span></b>` +
       `<span>${esc(parent ? (summary || '원문') : '원문을 찾지 못했어요')}</span></button>`;
   }
 
@@ -674,6 +674,7 @@
       `<div class="msg-body">` +
         `<div class="msg-head">` +
           `<span class="name">${esc(msg.author)}</span>` +
+          `<span class="msg-id" title="메시지 번호">#${msg.id}</span>` +
           (isBot ? `<span class="pill badge-bot">${msg.relayed_by ? '대신 올림' : '비서'}</span>` : '') +
           (isMine ? '<span class="pill badge-me">나</span>' : '') +
           `<span class="time">${fmtTime(msg.created_at)}</span>` +
@@ -1043,7 +1044,7 @@
     holder.innerHTML = `
       <div class="composer-reply">
         <div class="cr-body">
-          <span>${esc(target.author || '이 글')} 님에게 답장 중</span>
+          <span>${esc(target.author || '이 글')} 님에게 답장 중<b class="cr-id">#${esc(target.id)}</b></span>
           ${summary ? `<em>${esc(summary)}</em>` : ''}
         </div>
         <button type="button" data-act="cancel-reply" aria-label="답장 취소">✕</button>
