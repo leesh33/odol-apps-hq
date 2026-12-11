@@ -383,7 +383,7 @@ html[data-theme="night"] .msg.bot .avatar { background: hsl(var(--hue, 168) 24% 
   color: var(--ink-soft); cursor: pointer;
 }
 .reply-quote b { display: block; font-size: 11px; color: var(--accent); margin-bottom: 2px; }
-.reply-quote b .reply-id { display: inline; font-size: 11px; line-height: inherit; max-height: none; overflow: visible; color: var(--muted); font-weight: 600; margin-left: 5px; font-variant-numeric: tabular-nums; }
+.reply-quote b .reply-id { display: inline; font-size: 11px; line-height: inherit; max-height: none; overflow: visible; color: var(--muted); font-weight: 600; margin-left: 1px; font-variant-numeric: tabular-nums; }
 .msg.me .reply-quote b .reply-id { color: rgba(255, 245, 227, .72); }
 .reply-quote span { display: block; font-size: 12px; line-height: 1.45; max-height: 2.9em; overflow: hidden; overflow-wrap: anywhere; }
 .msg.me .reply-quote { border-left-color: rgba(255,255,255,.55); background: rgba(255,255,255,.14); color: #fff5e3; }
@@ -459,7 +459,7 @@ html[data-theme="night"] .msg.bot .avatar { background: hsl(var(--hue, 168) 24% 
 }
 .composer-reply .cr-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .composer-reply .cr-body span { font-size: 11.5px; color: var(--accent); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.composer-reply .cr-body span .cr-id { color: var(--muted); font-weight: 600; margin-left: 5px; font-variant-numeric: tabular-nums; }
+.composer-reply .cr-body span .cr-id { color: var(--muted); font-weight: 600; margin-left: 1px; font-variant-numeric: tabular-nums; }
 .composer-reply .cr-body em { font-style: normal; font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-reply button { border: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; padding: 4px; }
 .composer-input {
