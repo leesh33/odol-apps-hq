@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="오돌 앱스 본부">
+  <title>오돌 앱스 본부</title>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8f1e4"/>
+      <stop offset="1" stop-color="#e9dac4"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.29" r="0.64">
+      <stop offset="0" stop-color="#fffdf7" stop-opacity="0.47"/>
+      <stop offset="1" stop-color="#fffdf7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pocket" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c68450"/>
+      <stop offset="1" stop-color="#a66435"/>
+    </linearGradient>
+    <filter id="sheetShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5.5" flood-color="#78522d" flood-opacity="0.22"/>
+    </filter>
+    <filter id="pocketShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="9" flood-color="#6e4623" flood-opacity="0.31"/>
+    </filter>
+    <clipPath id="pocketClip">
+      <rect x="104" y="230" width="304" height="146" rx="27"/>
+    </clipPath>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#paper)"/>
+  <rect width="512" height="512" fill="url(#glow)"/>
+
+  <!-- 편지지 -->
+  <rect x="140" y="142" width="232" height="180" rx="20" fill="#fffbf1" filter="url(#sheetShadow)"/>
+
+  <!-- 봉투 앞주머니 -->
+  <rect x="104" y="230" width="304" height="146" rx="27" fill="url(#pocket)" filter="url(#pocketShadow)"/>
+
+  <g clip-path="url(#pocketClip)">
+    <!-- 봉투 입구 안쪽 -->
+    <polygon points="108,238 256,318 404,238" fill="#8b532b"/>
+    <!-- 접힌 선 -->
+    <polyline points="128,246 256,322 384,246" fill="none" stroke="#8b532b" stroke-width="11"
+              stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- 본부 도장 -->
+  <circle cx="256" cy="344" r="26" fill="#276b5e"/>
+  <circle cx="256" cy="344" r="7.5" fill="#fffbf1"/>
+</svg>
