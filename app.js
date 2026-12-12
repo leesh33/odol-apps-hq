@@ -923,7 +923,7 @@
   /** 방에 들어온 직후에는 이미지·영상·폰트가 늦게 붙어도 맨 아래를 계속 따라간다. */
   function pinToBottom() {
     stick = true;
-    stickGuardUntil = Date.now() + 4000;
+    stickGuardUntil = Date.now() + 2000;
     scrollToBottom();
     [30, 80, 160, 320, 640, 1000, 1600, 2400, 3200].forEach((ms) => {
       setTimeout(() => { if (stick && state.room) scrollToBottom(); }, ms);
@@ -940,6 +940,26 @@
     if (distanceFromBottom(box) <= BOTTOM_SLACK) { stick = true; return; }
     if (Date.now() < stickGuardUntil) return;
     stick = false;
+  }
+
+  /** 사용자가 직접 위로 올리는 손짓이면 진입 직후라도 바로 자동 스크롤을 놓는다. */
+  function onUserScrollIntent(up) {
+    if (!up) return;
+    stick = false;
+    stickGuardUntil = 0;
+  }
+
+  function bindScrollIntent(box) {
+    box.addEventListener('wheel', (event) => onUserScrollIntent(event.deltaY < 0), { passive: true });
+    let lastY = 0;
+    box.addEventListener('touchstart', (event) => {
+      lastY = event.touches && event.touches[0] ? event.touches[0].clientY : 0;
+    }, { passive: true });
+    box.addEventListener('touchmove', (event) => {
+      const y = event.touches && event.touches[0] ? event.touches[0].clientY : lastY;
+      onUserScrollIntent(y - lastY > 3);
+      lastY = y;
+    }, { passive: true });
   }
 
   function keepBottom() {
@@ -1046,6 +1066,7 @@
       box.addEventListener('loadedmetadata', keepBottom, true);
       box.addEventListener('load', keepBottom, true);
       box.addEventListener('scroll', onMessagesScroll, { passive: true });
+      bindScrollIntent(box);
     }
     if (state.messages.length) {
       box.innerHTML = olderButtonHtml() + messagesHtml(state.messages);

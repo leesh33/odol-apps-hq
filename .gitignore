@@ -7,3 +7,4 @@ verify/
 .DS_Store
 .vercel
 .env*
+downloads/
