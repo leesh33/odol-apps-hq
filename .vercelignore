@@ -1,0 +1,7 @@
+# 검증 스크립트·스크린샷은 배포에 올리지 않는다
+verify/
+downloads/
+tests/
+node_modules/
+*.log
+*.py
