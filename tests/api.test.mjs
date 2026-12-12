@@ -145,6 +145,20 @@ try {
   assert.equal(wrong.status, 401);
   ok('틀린 비밀번호 401');
 
+  // 코드 없이 비밀번호만 — 기본 공간(오돌 앱스 본부)으로 들어간다
+  const noCodeEmpty = await call('/api/login', { method: 'POST', body: {} });
+  assert.equal(noCodeEmpty.status, 400);
+  assert.equal(noCodeEmpty.data.error, 'invalid_input');
+  assert.ok(!/공간 코드/.test(noCodeEmpty.data.message), noCodeEmpty.data.message);
+  ok('코드 없이 빈 비밀번호: 비밀번호만 안내', noCodeEmpty.data.message);
+
+  const noCodeWrong = await call('/api/login', { method: 'POST', body: { password: 'not-the-password' } });
+  assert.equal(noCodeWrong.status, 401);
+  assert.equal(noCodeWrong.data.error, 'invalid_login');
+  assert.ok(/비밀번호가 맞지 않습니다/.test(noCodeWrong.data.message), noCodeWrong.data.message);
+  assert.ok(!/공간 코드/.test(noCodeWrong.data.message), noCodeWrong.data.message);
+  ok('코드 없이 틀린 비밀번호: 코드 문구 없이 안내', noCodeWrong.data.message);
+
   const humanPost = await call(`/api/rooms/${roomId}/messages`, {
     method: 'POST',
     token: sessionToken,

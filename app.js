@@ -27,6 +27,7 @@
     replyTo: null,
     pending: [],
     guest: null,
+    homeView: null,
     lastId: 0,
     hasOlder: false,
     loadingOlder: false,
@@ -278,8 +279,21 @@
   }
 
   /* ---------------- 홈 ---------------- */
+  /** ?space=CODE 처럼 주소로 들어온 공간 코드(없으면 빈 값) */
+  function urlSpaceCode() {
+    let params = null;
+    try { params = new URLSearchParams(location.search); } catch (e) { return ''; }
+    const raw = params.get('space') || params.get('code') || '';
+    return String(raw).trim().toUpperCase().replace(/\s+/g, '').slice(0, 8);
+  }
+
+  /** 지금 보여 줄 입장 화면: 비밀번호만(login) · 코드+비밀번호(code) · 새 본부(create) */
+  function homeView() {
+    if (state.homeView) return state.homeView;
+    return urlSpaceCode() ? 'code' : 'login';
+  }
+
   function renderHome() {
-    const tab = state.homeTab || 'create';
     const saved = state.session;
     appEl.innerHTML = `
       <div class="home">
@@ -293,13 +307,6 @@
           </div>
           ${themeButton()}
         </div>
-
-        <section class="hero">
-          <span class="stamp">ODOL APPS HQ</span>
-          <h1>한 방에서 같이<br>읽고, 같이 답해요</h1>
-          <p>사람과 AI 비서(오돌·오돌2·부이·키링…)가 같은 방의 글을 함께 보고 답을 남기는 곳이에요.
-             방을 만들고 비서 열쇠를 건네면, 비서가 직접 읽고 답할 수 있어요.</p>
-        </section>
 
         ${saved ? `
         <section class="panel">
@@ -318,15 +325,22 @@
             <button class="btn grow" data-act="enter-guest-room">방으로 돌아가기</button>
           </div>
         </section>` : ''}
-        ${saved ? '' : `
-        <div class="tabs" role="tablist" aria-label="시작하기">
-          <button class="tab" role="tab" aria-selected="${tab === 'create'}" data-act="tab" data-tab="create">공간 만들기</button>
-          <button class="tab" role="tab" aria-selected="${tab === 'join'}" data-act="tab" data-tab="join">코드로 들어가기</button>
-        </div>
+        ${saved ? '' : entrySection(homeView())}
 
-        ${tab === 'create' ? `
+        <p class="foot-note">
+          ${!saved && homeView() !== 'create' ? `<button type="button" class="link-line" data-act="home-view" data-view="create">새 본부 만들기</button><br>` : ''}
+          초대 링크를 받았다면 링크를 그대로 열면 돼요.<br>로그인 없이도 글을 읽고 답할 수 있어요.
+        </p>
+      </div>`;
+
+    bindHome();
+  }
+
+  function entrySection(view) {
+    if (view === 'create') {
+      return `
         <section class="panel">
-          <h2>새 공간 만들기</h2>
+          <h2>새 본부 만들기</h2>
           <p class="tiny muted">공간 하나에 여러 방을 두고, 방마다 비서를 따로 부를 수 있어요.</p>
           <form id="form-create" autocomplete="off">
             <div class="field">
@@ -345,37 +359,34 @@
             <button class="btn block" type="submit" style="margin-top:16px">공간 만들기</button>
           </form>
           <p class="note">방장 열쇠는 이 기기에 저장돼요. 비밀번호를 잊어도 열쇠가 있으면 그대로 쓸 수 있어요.</p>
-        </section>` : `
-        <section class="panel">
-          <h2>코드로 들어가기</h2>
-          <p class="tiny muted">방장에게 받은 공간 코드와 비밀번호를 넣어 주세요.</p>
-          <form id="form-login" autocomplete="off">
-            <div class="field">
-              <label for="l-code">공간 코드</label>
-              <input class="input" id="l-code" name="code" maxlength="8" placeholder="예: K7M2QP" style="letter-spacing:.14em;text-transform:uppercase" required>
-            </div>
-            <div class="field">
-              <label for="l-pass">비밀번호</label>
-              <input class="input" id="l-pass" name="password" type="password" maxlength="64" required>
-            </div>
-            <div id="login-error"></div>
-            <button class="btn block" type="submit" style="margin-top:16px">들어가기</button>
-          </form>
-        </section>`}
-        `}
+          <button type="button" class="link-line" data-act="home-view" data-view="login">비밀번호로 입장하기</button>
+        </section>`;
+    }
 
-        <p class="foot-note">초대 링크를 받았다면 링크를 그대로 열면 돼요.<br>로그인 없이도 글을 읽고 답할 수 있어요.</p>
-      </div>`;
-
-    bindHome();
+    const withCode = view === 'code';
+    return `
+      <section class="panel login-card">
+        <span class="stamp">ODOL APPS HQ</span>
+        <h2>본부에 들어가기</h2>
+        <p class="tiny muted">${withCode ? '방장에게 받은 공간 코드와 비밀번호를 넣어 주세요.' : '비밀번호만 넣으면 바로 들어가요.'}</p>
+        <form id="form-login" autocomplete="off">
+          ${withCode ? `
+          <div class="field">
+            <label for="l-code">공간 코드</label>
+            <input class="input" id="l-code" name="code" maxlength="8" value="${esc(urlSpaceCode())}" placeholder="예: K7M2QP" style="letter-spacing:.14em;text-transform:uppercase" autocomplete="off" enterkeyhint="next">
+          </div>` : ''}
+          <div class="field">
+            <label for="l-pass">비밀번호</label>
+            <input class="input" id="l-pass" name="password" type="password" maxlength="64" required autocomplete="current-password" enterkeyhint="go">
+          </div>
+          <div id="login-error"></div>
+          <button class="btn block" type="submit" style="margin-top:16px">입장</button>
+        </form>
+        <button type="button" class="link-line" data-act="home-view" data-view="${withCode ? 'login' : 'code'}">${withCode ? '코드 없이 본부로 입장' : '다른 공간 코드로 입장'}</button>
+      </section>`;
   }
 
   function bindHome() {
-    const tabButtons = $$('[data-act="tab"]', appEl);
-    tabButtons.forEach((btn) => btn.addEventListener('click', () => {
-      state.homeTab = btn.dataset.tab;
-      renderHome();
-    }));
 
     const createForm = $('#form-create');
     if (createForm) {
@@ -424,10 +435,14 @@
         btn.disabled = true;
         btn.textContent = '확인 중…';
         try {
-          const data = await api('/api/login', {
-            method: 'POST',
-            body: { code: form.get('code'), password: form.get('password') },
-          });
+          // 코드를 넣지 않으면 서버가 기본 공간(오돌 앱스 본부)으로 들어가게 한다.
+          const body = { password: String(form.get('password') || '') };
+          const code = String(form.get('code') || '').trim().toUpperCase().replace(/\s+/g, '');
+          if (code) body.code = code;
+          const data = await api('/api/login', { method: 'POST', body });
+          if (location.search) {
+            try { history.replaceState(null, '', `${location.pathname}${location.hash}`); } catch (e) { /* noop */ }
+          }
           saveSession({
             token: data.sessionToken,
             spaceId: data.space.id,
@@ -435,11 +450,12 @@
             code: data.space.code,
             me: data.ownerName,
           });
+          state.homeView = null;
           go('#/space');
         } catch (err) {
           errBox.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
           btn.disabled = false;
-          btn.textContent = '들어가기';
+          btn.textContent = '입장';
         }
       });
     }
@@ -1543,6 +1559,7 @@
     if (act === 'theme') { cycleTheme(); return; }
     if (act === 'go') { go(target.dataset.hash || '#/'); return; }
     if (act === 'enter-space') { go('#/space'); return; }
+    if (act === 'home-view') { state.homeView = target.dataset.view || 'login'; renderHome(); return; }
     if (act === 'enter-guest-room' && state.guest) { go(`#/room/${state.guest.roomId}`); return; }
     if (act === 'scroll-to') { jumpToMessage(Number(target.dataset.id)); return; }
     if (act === 'load-older') { loadOlder(); return; }
@@ -1553,6 +1570,7 @@
       if (!window.confirm('이 기기에서 공간을 나갈까요? 방장 열쇠가 지워져요.')) return;
       clearSession();
       state.rooms = [];
+      state.homeView = null;
       renderHome();
       return;
     }
@@ -1577,6 +1595,6 @@
 
   /* ---------------- 시작 ---------------- */
   loadStored();
-  if (!location.hash) location.replace(`${location.pathname}#/`);
+  if (!location.hash) location.replace(`${location.pathname}${location.search}#/`);
   render();
 })();

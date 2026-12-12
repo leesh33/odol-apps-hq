@@ -70,9 +70,44 @@ def main():
         time.sleep(0.8)
         check("홈 렌더", page.locator("text=오돌 앱스 본부").first.is_visible())
         check("Paperlogy 로드", page.evaluate("Array.from(document.fonts).some(f=>f.family.includes('Paperlogy')&&f.status==='loaded')"))
-        shot(page, args.out, "01-home.png")
+
+        # 비밀번호만으로 들어가는 첫 화면 (틀린 비밀번호 401은 일부러 내므로 별도 페이지에서 확인)
+        pre_ctx = browser.new_context(viewport=VIEWPORT, device_scale_factor=2, is_mobile=True, has_touch=True, locale="ko-KR")
+        pre = pre_ctx.new_page()
+        pre_errors = []
+        pre.on("console", lambda m: pre_errors.append(m.text) if m.type == "error" else None)
+        pre.on("pageerror", lambda e: pre_errors.append(str(e)))
+        pre.goto(args.base + "/", wait_until="networkidle")
+        time.sleep(0.8)
+        check("첫 화면에 비밀번호 칸", pre.locator("#l-pass").is_visible())
+        check("첫 화면에 공간 코드 칸 없음", pre.locator("#l-code").count() == 0)
+        check("입장 버튼 표시", pre.locator("#form-login button[type=submit]").inner_text().strip() == "입장")
+        shot(pre, args.out, "01-home.png")
+
+        # 다른 공간 코드로 입장 → 비밀번호만으로 되돌리기
+        pre.click('[data-act="home-view"][data-view="code"]')
+        pre.wait_for_selector("#l-code")
+        check("보조 링크로 코드 칸 열기", pre.locator("#l-code").is_visible())
+        shot(pre, args.out, "01b-code-mode.png")
+        pre.click('[data-act="home-view"][data-view="login"]')
+        pre.wait_for_selector("#l-pass")
+        check("코드 없이 입장 화면으로 복귀", pre.locator("#l-code").count() == 0)
+
+        # 잘못된 비밀번호 → 코드 문구 없이 비밀번호 안내
+        pre.fill("#l-pass", "wrong-pass-0000")
+        pre.click("#form-login button[type=submit]")
+        pre.wait_for_selector(".error-box", timeout=15000)
+        login_err = pre.locator(".error-box").inner_text()
+        check("틀린 비밀번호 안내", "비밀번호가 맞지 않습니다" in login_err and "공간 코드" not in login_err, login_err)
+        check("비밀번호 칸 유지·재입력 가능", pre.evaluate("() => !document.querySelector('#form-login button[type=submit]').disabled"))
+        shot(pre, args.out, "01c-login-error.png")
+        unexpected = [e for e in pre_errors if "401" not in e]
+        check("입장 화면 콘솔 오류 없음(예상한 401 제외)", len(unexpected) == 0, f"{unexpected[:2]}")
+        pre_ctx.close()
 
         # 공간 만들기
+        page.click('[data-act="home-view"][data-view="create"]')
+        page.wait_for_selector("#form-create")
         page.fill("#c-name", "오돌 앱스 작업실")
         page.fill("#c-owner", "상훈")
         page.fill("#c-pass", "hqtest1234")

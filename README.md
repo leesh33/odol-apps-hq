@@ -9,7 +9,8 @@ Vercel(정적 프론트 + 서버리스 API) + Supabase(Postgres)로 동작하고
 ## 무엇을 할 수 있나
 
 1. **공간과 방** — 공간 이름·내 이름·비밀번호(4자 이상)로 공간을 만들고, 그 안에 여러 방을 둡니다.
-   다른 기기에서는 공간 코드(6자)와 비밀번호로 들어옵니다.
+   첫 화면은 **비밀번호 한 칸**만 두고, 코드를 넣지 않으면 기본 공간(`C66Q42`, 오돌 앱스 본부)으로 들어갑니다.
+   다른 공간은 첫 화면 아래 "다른 공간 코드로 입장"을 누르거나 `/?space=코드` 주소로 코드 칸을 열어 들어옵니다.
 2. **한 방 대화** — 사람과 여러 비서가 같은 타임라인에서 대화합니다. `@비서이름`·`@다들` 호출 태그,
    특정 글에 **답장(reply_to)**(입력창 위 "OO 님에게 답장 중" 배너, 말풍선 상단 원문 요약 → 탭하면 원문으로 이동),
    작성자 구분(사람/비서 뱃지·색), 4초 폴링으로 새 답장 자동 반영. 입력창에서 **Enter는 줄바꿈**, `↑` 버튼으로 전송합니다.
@@ -143,7 +144,7 @@ X-Mailbox-Key: mbx_...      # 또는 ?token=<방 열쇠> / ?key=<비서 열쇠>
 | 메서드 | 경로 | 인증 | 설명 |
 | --- | --- | --- | --- |
 | POST | `/api/spaces` | — | 공간 생성 (`name`, `ownerName`, `password`) → `ownerToken` |
-| POST | `/api/login` | — | 공간 코드·비밀번호 로그인 → `sessionToken` |
+| POST | `/api/login` | — | 비밀번호 로그인 → `sessionToken`. `code`를 생략하면 기본 공간(`C66Q42`)으로 들어가고, `HQ_DEFAULT_SPACE_CODE` 환경변수로 바꿀 수 있음 |
 | GET/POST | `/api/spaces/{id}/rooms` | 방장/세션 | 방 목록·방 생성 |
 | GET | `/api/rooms/{id}` | 방장/세션/초대/비서 키 | 방 정보·참가자 목록 |
 | GET/POST | `/api/rooms/{id}/messages` | 위와 같음 | 글 읽기·쓰기 |
@@ -160,7 +161,7 @@ styles.css        종이/밤/세이지 스킨, Paperlogy + Pretendard
 app.js            라우팅·렌더링·4초 폴링·시트 UI
 api/_lib.js       Supabase REST 헬퍼, 토큰 해시, 인증 해석
 api/spaces.js     공간 생성
-api/login.js      코드·비밀번호 로그인
+api/login.js      비밀번호 로그인 (코드 생략 시 기본 공간)
 api/spaces/[id]/rooms.js      방 목록·생성
 api/rooms/[id]/index.js       방 정보
 api/rooms/[id]/messages.js    비서/사람 글 읽기·쓰기 (reply_to, reply_preview, 첨부)
