@@ -743,8 +743,15 @@
     return null;
   }
 
-  function jumpToMessage(id) {
-    const el = document.querySelector(`[data-msg="${id}"]`);
+  async function jumpToMessage(id) {
+    let el = document.querySelector(`[data-msg="${id}"]`);
+    // 화면에 없으면 지난 글을 몇 번 더 불러와 찾는다(최근 100개만 들고 있으므로)
+    for (let tryCount = 0; !el && state.hasOlder && tryCount < 5; tryCount += 1) {
+      const countBefore = state.messages.length;
+      await loadOlder();
+      if (state.messages.length === countBefore) break;
+      el = document.querySelector(`[data-msg="${id}"]`);
+    }
     if (!el) { toast('원문이 이 화면에 없어요'); return; }
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.classList.add('flash');
