@@ -9,6 +9,9 @@
   const LS_GUEST = 'hq.guest.v1';
   const LS_THEME = 'hq.theme.v1';
   const POLL_MS = 4000;
+  const BOTTOM_SLACK = 120;
+  let stick = false;            // 맨 아래를 따라가는 중인지
+  let stickGuardUntil = 0;      // 방 진입 직후 높이 변화는 '위로 올림'으로 보지 않는다
   const MAX_FILES = 5;
   const MAX_BYTES = 50 * 1024 * 1024;
 
@@ -25,6 +28,8 @@
     pending: [],
     guest: null,
     lastId: 0,
+    hasOlder: false,
+    loadingOlder: false,
     pollTimer: null,
     loadingRoom: false,
     pollErrorShown: false,
@@ -548,6 +553,8 @@
     state.replyTo = null;
     state.lastId = 0;
     state.messages = [];
+    state.hasOlder = false;
+    state.loadingOlder = false;
     clearPending();
 
     appEl.innerHTML = `
@@ -587,6 +594,7 @@
   async function loadMessages(initial) {
     const token = roomToken();
     const base = `/api/rooms/${encodeURIComponent(state.room.id)}/messages?limit=100`;
+    const firstLoad = !!initial && !state.lastId;
     const url = initial && state.lastId ? `${base}&after=${state.lastId}` : base;
     const data = await api(url, { token });
     state.room.name = data.room.name || state.room.name;
@@ -594,6 +602,7 @@
     state.assistants = data.assistants || state.assistants;
     if (data.viewer) state.viewer = { ...state.viewer, ...data.viewer, canManage: data.viewer.can_manage != null ? data.viewer.can_manage : (state.viewer || {}).canManage };
     const incoming = data.messages || [];
+    if (firstLoad) state.hasOlder = !!data.has_older;
     const seen = new Set(state.messages.map((m) => m.id));
     const fresh = incoming.filter((m) => !seen.has(m.id));
     if (fresh.length) {
@@ -611,13 +620,13 @@
     const before = state.messages.length;
     const incoming = await loadMessages(true);
     if (incoming.length) {
-      const box = $('.messages');
-      const nearBottom = box ? (box.scrollHeight - box.scrollTop - box.clientHeight < 160) : true;
+      const box = messagesBox();
+      const nearBottom = box ? distanceFromBottom(box) <= BOTTOM_SLACK : true;
       appendMessages(incoming);
       updateMentionChips();
-      if (nearBottom) scrollToBottom();
+      if (stick || nearBottom) { stick = true; scrollToBottom(); }
       const newCount = state.messages.length - before;
-      if (newCount > 0 && !nearBottom) toast('새 글이 도착했어요');
+      if (newCount > 0 && !stick) toast('새 글이 도착했어요');
     } else {
       updateMentionChips();
     }
@@ -890,14 +899,100 @@
   }
 
   function scrollToBottom() {
-    const box = $('.messages');
-    if (box) box.scrollTop = box.scrollHeight;
+    const box = messagesBox();
+    if (!box) return;
+    box.scrollTop = box.scrollHeight;
   }
 
-  function maybeStickToBottom() {
-    const box = $('.messages');
+  function messagesBox() {
+    return $('.messages');
+  }
+
+  function distanceFromBottom(box) {
+    if (!box) return 0;
+    return box.scrollHeight - box.scrollTop - box.clientHeight;
+  }
+
+  /** 방에 들어온 직후에는 이미지·영상·폰트가 늦게 붙어도 맨 아래를 계속 따라간다. */
+  function pinToBottom() {
+    stick = true;
+    stickGuardUntil = Date.now() + 4000;
+    scrollToBottom();
+    [30, 80, 160, 320, 640, 1000, 1600, 2400, 3200].forEach((ms) => {
+      setTimeout(() => { if (stick && state.room) scrollToBottom(); }, ms);
+    });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => { if (stick && state.room) scrollToBottom(); }).catch(() => {});
+    }
+  }
+
+  /** 사용자가 위로 올려 지난 글을 읽는 중이면 자동 스크롤로 방해하지 않는다. */
+  function onMessagesScroll() {
+    const box = messagesBox();
     if (!box) return;
-    if (box.scrollHeight - box.scrollTop - box.clientHeight < 420) box.scrollTop = box.scrollHeight;
+    if (distanceFromBottom(box) <= BOTTOM_SLACK) { stick = true; return; }
+    if (Date.now() < stickGuardUntil) return;
+    stick = false;
+  }
+
+  function keepBottom() {
+    if (stick) scrollToBottom();
+  }
+
+  function messagesHtml(list) {
+    let prev = null;
+    return list.map((msg) => {
+      const html = messageHtml(msg, prev);
+      prev = msg;
+      return html;
+    }).join('');
+  }
+
+  function olderButtonHtml() {
+    if (!state.hasOlder) return '';
+    return `<button class="load-older" type="button" data-act="load-older"${state.loadingOlder ? ' disabled' : ''}>` +
+      `${state.loadingOlder ? '지난 글 불러오는 중…' : '지난 글 더 보기'}</button>`;
+  }
+
+  function renderMessages() {
+    const box = messagesBox();
+    if (!box) return;
+    box.innerHTML = olderButtonHtml() + messagesHtml(state.messages);
+    bindMessageActions(box);
+  }
+
+  async function loadOlder() {
+    if (!state.room || !state.hasOlder || state.loadingOlder || !state.messages.length) return;
+    const box = messagesBox();
+    const first = state.messages[0];
+    state.loadingOlder = true;
+    const btn = box ? $('.load-older', box) : null;
+    if (btn) { btn.disabled = true; btn.textContent = '지난 글 불러오는 중…'; }
+    try {
+      const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/messages?limit=100&before=${first.id}`, { token: roomToken() });
+      const known = new Set(state.messages.map((m) => m.id));
+      const older = (data.messages || []).filter((m) => !known.has(m.id));
+      state.hasOlder = !!data.has_older;
+      if (!older.length) return;
+      const anchor = box ? $(`[data-msg="${first.id}"]`, box) : null;
+      const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+      state.messages = older.concat(state.messages).sort((a, b) => a.id - b.id);
+      renderMessages();
+      const again = box ? $(`[data-msg="${first.id}"]`, box) : null;
+      if (box && anchor && again) box.scrollTop += again.getBoundingClientRect().top - anchorTop;
+      stick = false; // 지난 글을 읽기 시작했으니 새 글이 와도 화면을 빼앗지 않는다
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      state.loadingOlder = false;
+      const live = messagesBox();
+      const liveBtn = live ? $('.load-older', live) : null;
+      if (liveBtn) {
+        liveBtn.disabled = false;
+        liveBtn.textContent = '지난 글 더 보기';
+        if (!state.hasOlder) liveBtn.remove();
+      }
+    }
   }
 
   function drawRoom() {
@@ -941,16 +1036,12 @@
 
     const box = $('#messages');
     if (box) {
-      box.addEventListener('loadedmetadata', maybeStickToBottom, true);
-      box.addEventListener('load', maybeStickToBottom, true);
+      box.addEventListener('loadedmetadata', keepBottom, true);
+      box.addEventListener('load', keepBottom, true);
+      box.addEventListener('scroll', onMessagesScroll, { passive: true });
     }
     if (state.messages.length) {
-      let prev = null;
-      box.innerHTML = state.messages.map((msg) => {
-        const html = messageHtml(msg, prev);
-        prev = msg;
-        return html;
-      }).join('');
+      box.innerHTML = olderButtonHtml() + messagesHtml(state.messages);
       bindMessageActions(box);
     } else {
       box.innerHTML = `<div class="empty">아직 글이 없어요.<br>첫 글을 남겨 보세요.${canManage ? '<br><br>참가자 관리에서 비서를 추가하면<br>비서가 이 방을 읽고 답할 수 있어요.' : ''}</div>`;
@@ -1004,8 +1095,7 @@
     const relayBtn = $('[data-act="relay"]', appEl);
     if (relayBtn) relayBtn.addEventListener('click', openRelaySheet);
 
-    scrollToBottom();
-    setTimeout(scrollToBottom, 120);
+    pinToBottom();
   }
 
   function updateMentionChips() {
@@ -1090,6 +1180,7 @@
         box.insertAdjacentHTML('beforeend', messageHtml(data.message, prev));
         bindMessageActions(box);
       }
+      stick = true;
       scrollToBottom();
     } catch (err) {
       toast(err.message);
@@ -1406,6 +1497,7 @@
         if (empty) box.innerHTML = '';
         const prev = state.messages.length > 1 ? state.messages[state.messages.length - 2] : null;
         if (box) { box.insertAdjacentHTML('beforeend', messageHtml(data.message, prev)); bindMessageActions(box); }
+        stick = true;
         scrollToBottom();
         toast('비서 이름으로 올렸어요');
       } catch (err) {
@@ -1425,6 +1517,7 @@
     if (act === 'enter-space') { go('#/space'); return; }
     if (act === 'enter-guest-room' && state.guest) { go(`#/room/${state.guest.roomId}`); return; }
     if (act === 'scroll-to') { jumpToMessage(Number(target.dataset.id)); return; }
+    if (act === 'load-older') { loadOlder(); return; }
     if (act === 'zoom') { const att = findAttachment(target.dataset.id); if (att) openLightbox(att); return; }
     if (act === 'remove-att') { removePending(target.dataset.key); return; }
     if (act === 'cancel-reply') { state.replyTo = null; drawComposerReply(); return; }
@@ -1438,6 +1531,11 @@
   });
 
   window.addEventListener('hashchange', render);
+
+  // 홈 화면 앱으로 다시 열었을 때(bfcache 복원)도 맨 아래 최신 글부터 보이게
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && state.room) pinToBottom();
+  });
 
   const lightboxEl = document.getElementById('lightbox');
   if (lightboxEl) {

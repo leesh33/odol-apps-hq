@@ -325,8 +325,14 @@ html[data-theme="night"] .error-box { color: #ff9c8c; }
 .messages {
   flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 12px;
-  scroll-behavior: smooth;
+  overflow-anchor: none;
 }
+.load-older {
+  align-self: center; flex: none; border: 1px solid var(--line-strong); background: var(--paper);
+  color: var(--muted); border-radius: 999px; padding: 7px 14px; font: inherit;
+  font-size: 12px; font-weight: 600;
+}
+.load-older:disabled { opacity: .6; }
 .day-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; margin: 4px 0; }
 .day-divider::before, .day-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 

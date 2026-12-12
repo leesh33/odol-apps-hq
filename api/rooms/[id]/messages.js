@@ -63,14 +63,23 @@ module.exports = withApi(async (req, res) => {
 
     let after = Number.parseInt(String(req.query.after || '0'), 10);
     if (!Number.isFinite(after) || after < 0) after = 0;
+    let before = Number.parseInt(String(req.query.before || '0'), 10);
+    if (!Number.isFinite(before) || before < 0) before = 0;
     let limit = Number.parseInt(String(req.query.limit || '100'), 10);
     if (!Number.isFinite(limit) || limit < 1) limit = 100;
     limit = Math.min(limit, 200);
 
-    const filter = after > 0 ? `&id=gt.${after}` : '';
-    const rows = (await db(`mailbox_messages?room_id=eq.${room.id}${filter}&select=*&order=id.asc&limit=${limit}`)) || [];
+    // after: 그 뒤 새 글(오래된 순) / before: 그 앞 지난 글(최신 쪽부터) / 둘 다 없으면 최신 글부터
+    const filter = after > 0 ? `&id=gt.${after}` : (before > 0 ? `&id=lt.${before}` : '');
+    const newestFirst = after === 0;
+    const order = newestFirst ? 'id.desc' : 'id.asc';
+    const rows = (await db(`mailbox_messages?room_id=eq.${room.id}${filter}&select=*&order=${order}&limit=${limit}`)) || [];
+    if (newestFirst) rows.reverse();
     await attachReplyPreviews(rows);
     const assistants = await listAssistants(room.id);
+    const older = rows.length
+      ? ((await db(`mailbox_messages?room_id=eq.${room.id}&id=lt.${rows[0].id}&select=id&limit=1`)) || []).length > 0
+      : false;
 
     return sendJson(res, 200, {
       ok: true,
@@ -91,6 +100,8 @@ module.exports = withApi(async (req, res) => {
         last_seen: a.last_seen,
       })),
       messages: rows.map(publicMessage),
+      first_id: rows.length ? Number(rows[0].id) : (before || 0),
+      has_older: older,
       latest_id: rows.length ? Number(rows[rows.length - 1].id) : after,
     });
   }

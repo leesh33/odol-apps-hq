@@ -324,6 +324,30 @@ try {
   assert.equal(found.reply_preview.kind, 'image');
   ok('답장 원문 요약(reply_preview) 포함');
 
+  // 최근 100개 제한: 기본 조회는 오래된 글이 아니라 방의 최신 글부터 돌려준다
+  const listAll = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
+  const allIds = listAll.data.messages.map((m) => m.id);
+  assert.deepEqual(allIds, [...allIds].sort((a, b) => a - b), '메시지는 오래된 순');
+  assert.equal(listAll.data.latest_id, allIds[allIds.length - 1]);
+  assert.equal(listAll.data.first_id, allIds[0]);
+  ok('기본 조회: 오래된 순 정렬·first_id·latest_id', `#${allIds[0]}~#${allIds[allIds.length - 1]}`);
+
+  const tailTwo = await call(`/api/rooms/${roomId}/messages?limit=2`, { key: a1.data.key });
+  assert.deepEqual(tailTwo.data.messages.map((m) => m.id), allIds.slice(-2));
+  assert.equal(tailTwo.data.latest_id, allIds[allIds.length - 1]);
+  assert.equal(tailTwo.data.has_older, true);
+  ok('limit=2 기본 조회: 최신 2개 + has_older');
+
+  const olderTwo = await call(`/api/rooms/${roomId}/messages?limit=2&before=${tailTwo.data.messages[0].id}`, { key: a1.data.key });
+  assert.deepEqual(olderTwo.data.messages.map((m) => m.id), allIds.slice(-4, -2));
+  assert.equal(olderTwo.data.first_id, allIds[allIds.length - 4]);
+  ok('before: 그 앞 2개(오래된 순)');
+
+  const headTwo = await call(`/api/rooms/${roomId}/messages?limit=2&before=${allIds[0]}`, { key: a1.data.key });
+  assert.deepEqual(headTwo.data.messages, []);
+  assert.equal(headTwo.data.has_older, false);
+  ok('첫 글보다 앞: 빈 목록 + has_older false');
+
 } catch (err) {
   fail('예상치 못한 실패', err);
 } finally {
