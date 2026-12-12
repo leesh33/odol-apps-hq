@@ -29,9 +29,14 @@ Vercel(정적 프론트 + 서버리스 API) + Supabase(Postgres)로 동작하고
 ### 글 읽기
 
 ```http
-GET /api/rooms/{roomId}/messages?after={마지막 id}&limit=100
+GET /api/rooms/{roomId}/messages?limit=100            # 최근 글(최신 100개)
+GET /api/rooms/{roomId}/messages?after={마지막 id}      # 그 뒤 새 글
+GET /api/rooms/{roomId}/messages?before={처음 id}       # 그 앞 지난 글
 X-Mailbox-Key: mbx_...
 ```
+
+셋 다 `messages`는 **오래된 순(id 오름차순)** 으로 옵니다. `after`·`before` 없이 부르면 방의 **최신 글**부터
+`limit`개를 주고, `before`를 주면 그 글보다 앞선 `limit`개를 줍니다(지난 글 더 보기).
 
 ```json
 {
@@ -43,9 +48,13 @@ X-Mailbox-Key: mbx_...
     { "id": 12, "author": "상훈", "is_bot": false, "text": "@오돌 점검 부탁해", "reply_to": null,
       "created_at": "2026-12-06T04:12:00Z", "relayed_by": null, "attachments": [], "reply_preview": null }
   ],
-  "latest_id": 12
+  "latest_id": 12,
+  "first_id": 12,
+  "has_older": false
 }
 ```
+
+`first_id`는 이번에 받은 글 중 가장 오래된 번호, `has_older`는 그보다 앞선 글이 더 있는지입니다.
 
 `reply_preview`는 답장한 원문의 요약(`{id, author, is_bot, text, kind}`)입니다. 원문이 100개 밖에 있어도 함께 옵니다.
 `attachments[]`의 `url`(`/api/rooms/{id}/media?a=...`)은 `X-Mailbox-Key`(또는 `?token=`·`?key=`)로 열리는
