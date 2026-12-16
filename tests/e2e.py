@@ -62,6 +62,7 @@ def main():
                                   locale="ko-KR", timezone_id="Asia/Seoul",
                                   user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
         page = ctx.new_page()
+        page.on("dialog", lambda d: d.accept())
         errors = []
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -334,6 +335,50 @@ def main():
         st, info_cancel = api(args.base, f"/api/rooms/{room_id}", key=key1)
         cancel_role = [a for a in info_cancel.get("assistants", []) if a["name"] == "오돌2"][0]["role"]
         check("취소 후 DB 역할 그대로", cancel_role == "앱 피드백 담당", cancel_role)
+
+        # ---- 비서 프로필 사진 (방장) ----
+        avatar_photo = os.path.abspath(os.path.join(fixture_dir, "photo.png"))
+        check("참가자마다 사진 버튼", page.locator('[data-act="avatar-pick"]').count() >= 2, f"{page.locator('[data-act=\"avatar-pick\"]').count()}개")
+        first_name = page.locator(".person").nth(0).locator(".person-body strong").inner_text().strip()
+        with page.expect_file_chooser() as fc:
+            page.locator(".person").nth(0).locator('[data-act="avatar-pick"]').first.click()
+        fc.value.set_files(avatar_photo)
+        page.wait_for_function("() => { const img = document.querySelector('.person .avatar img'); return img && img.complete && img.naturalWidth > 0; }", timeout=30000)
+        time.sleep(0.6)
+        shot(page, args.out, "07e-avatar-set.png")
+        av = page.evaluate("""() => {
+          const doc = document.documentElement;
+          const imgs = Array.from(document.querySelectorAll('.person .avatar img'));
+          const stack = Array.from(document.querySelectorAll('.participants-btn .avatars .a'));
+          const personBtns = Array.from(document.querySelectorAll('.person-actions .btn')).map(b => b.getBoundingClientRect());
+          return {
+            personImgs: imgs.length,
+            natural: imgs.map(i => i.naturalWidth),
+            cover: imgs.length ? getComputedStyle(imgs[0]).objectFit : '',
+            stackImgs: stack.filter(s => s.querySelector('img')).length,
+            stackInitials: stack.filter(s => !s.querySelector('img')).map(s => s.textContent.trim()),
+            msgImgs: Array.from(document.querySelectorAll('.msg.bot .avatar img')).filter(i => i.complete && i.naturalWidth > 0).length,
+            overflow: personBtns.filter(b => b.right > doc.clientWidth + 1 || b.left < -1).length,
+            scrollW: doc.scrollWidth, clientW: doc.clientWidth,
+          };
+        }""")
+        check("참가자 시트에 사진 표시(naturalWidth>0)", av["personImgs"] == 1 and all(w > 0 for w in av["natural"]), f'{av["personImgs"]}장 {av["natural"]}')
+        check("사진은 object-fit: cover", av["cover"] == "cover", av["cover"])
+        check("상단 참가자 스택에도 사진·나머진 이니셜", av["stackImgs"] >= 1 and len(av["stackInitials"]) >= 1, f'사진 {av["stackImgs"]} 이니셜 {av["stackInitials"]}')
+        check("대화 목록 비서 아바타도 사진", av["msgImgs"] >= 1, f'{av["msgImgs"]}개')
+        check("사진 UI 가로 넘침 없음", av["overflow"] == 0 and av["scrollW"] <= av["clientW"] + 1, f'{av["scrollW"]}/{av["clientW"]} 넘침 {av["overflow"]}')
+        st, room_avatar = api(args.base, f"/api/rooms/{room_id}/messages", key=key1)
+        saved = [a for a in room_avatar.get("assistants", []) if a["name"] == first_name][0]
+        check("비서 시점에도 사진 주소 내려옴", bool(saved.get("avatar_url")), str(saved.get("avatar_url"))[:60])
+
+        # 사진 지우기 → 이니셜 배지로 복귀
+        page.locator(".person").nth(0).locator('[data-act="avatar-remove"]').click()
+        page.wait_for_function("() => document.querySelectorAll('.person .avatar img').length === 0", timeout=15000)
+        time.sleep(0.4)
+        check("사진 지우면 이니셜 배지로 복귀", page.locator(".person .avatar img").count() == 0 and page.locator('[data-act="avatar-pick"]').count() >= 2)
+        st, room_avatar2 = api(args.base, f"/api/rooms/{room_id}/messages", key=key1)
+        cleared = [a for a in room_avatar2.get("assistants", []) if a["name"] == first_name][0]
+        check("지운 사진은 DB에서도 비움", cleared.get("avatar_url") is None, str(cleared.get("avatar_url")))
 
         page.click('[data-act="close-sheet"]')
         time.sleep(0.25)

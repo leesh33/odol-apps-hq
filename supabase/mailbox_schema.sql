@@ -65,6 +65,11 @@ create index if not exists mailbox_rooms_space_idx on mailbox_rooms (space_id, c
 create index if not exists mailbox_assistants_room_idx on mailbox_assistants (room_id, created_at);
 create index if not exists mailbox_sessions_space_idx on mailbox_sessions (space_id);
 
+-- 비서 프로필 사진 (2026-12-16 추가). 사진은 비공개 버킷의 rooms/<roomId>/avatars/<비서 id>-<버전>.png 에 두고
+-- 이 컬럼에는 버킷 안 경로(avatars/<파일>)만 저장한다. 빈 값이면 화면은 이름 첫 글자 배지를 쓴다.
+alter table mailbox_assistants
+  add column if not exists avatar_path text not null default '';
+
 alter table mailbox_spaces enable row level security;
 alter table mailbox_sessions enable row level security;
 alter table mailbox_rooms enable row level security;

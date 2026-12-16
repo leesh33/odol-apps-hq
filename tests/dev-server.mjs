@@ -24,6 +24,7 @@ const handlers = {
   'messages': require(path.join(root, 'api/rooms/[id]/messages.js')),
   'upload': require(path.join(root, 'api/rooms/[id]/upload.js')),
   'media': require(path.join(root, 'api/rooms/[id]/media.js')),
+  'avatars': require(path.join(root, 'api/rooms/[id]/avatars.js')),
   'participants': require(path.join(root, 'api/rooms/[id]/participants.js')),
 };
 
@@ -64,6 +65,7 @@ function match(pathname) {
   if (parts[0] === 'rooms' && parts[2] === 'messages') return { handler: handlers.messages, query: { id: parts[1] } };
   if (parts[0] === 'rooms' && parts[2] === 'upload') return { handler: handlers.upload, query: { id: parts[1] } };
   if (parts[0] === 'rooms' && parts[2] === 'media') return { handler: handlers.media, query: { id: parts[1] } };
+  if (parts[0] === 'rooms' && parts[2] === 'avatars') return { handler: handlers.avatars, query: { id: parts[1] } };
   if (parts[0] === 'rooms' && parts[2] === 'participants') return { handler: handlers.participants, query: { id: parts[1] } };
   return null;
 }

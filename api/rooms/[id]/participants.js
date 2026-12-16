@@ -12,6 +12,7 @@ const {
   getRoom,
   listAssistants,
   resolveHuman,
+  publicAssistant,
 } = require('../../_lib');
 
 module.exports = withApi(async (req, res) => {
@@ -23,7 +24,7 @@ module.exports = withApi(async (req, res) => {
     const assistants = await listAssistants(room.id);
     return sendJson(res, 200, {
       ok: true,
-      assistants: assistants.map((a) => ({ id: a.id, name: a.name, role: a.role, key_hint: a.key_hint, last_seen: a.last_seen })),
+      assistants: assistants.map((a) => publicAssistant(room.id, a)),
     });
   }
 
@@ -48,7 +49,7 @@ module.exports = withApi(async (req, res) => {
       });
       return sendJson(res, 201, {
         ok: true,
-        assistant: { id: rows[0].id, name: rows[0].name, role: rows[0].role, key_hint: keyHint },
+        assistant: publicAssistant(room.id, rows[0]),
         key,
         room_id: room.id,
       });
@@ -78,7 +79,7 @@ module.exports = withApi(async (req, res) => {
     const row = (updated && updated[0]) || {};
     return sendJson(res, 200, {
       ok: true,
-      assistant: { id: row.id || assistantId, name: row.name, role: row.role || role, key_hint: row.key_hint || '', last_seen: row.last_seen || null },
+      assistant: publicAssistant(room.id, row.id ? row : { ...row, id: assistantId, role: row.role || role }),
     });
   }
 

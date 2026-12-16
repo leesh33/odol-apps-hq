@@ -541,6 +541,18 @@ html[data-theme="night"] .person .avatar { background: hsl(var(--hue, 168) 24% 2
 .role-form { display: flex; flex-direction: column; gap: 8px; }
 .role-form .input { font-size: 14px; }
 .role-form .error-box { margin-top: 0; }
+
+/* ---------- 비서 프로필 사진 (2026-12-16) ---------- */
+.avatar.has-img, .a.has-img { overflow: hidden; background: color-mix(in srgb, var(--ink) 8%, var(--paper)); }
+.avatar.has-img > img, .a.has-img > img {
+  width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block;
+}
+.person .avatar-btn { border: 0; padding: 0; position: relative; cursor: pointer; }
+.person .avatar-btn .avatar-cam {
+  position: absolute; right: 1px; bottom: 1px; width: 14px; height: 14px; border-radius: 50%;
+  display: grid; place-items: center; font-style: normal; font-size: 8px; line-height: 1;
+  background: var(--paper); border: 1px solid var(--line-strong); color: var(--ink-soft);
+}
 .role-form-actions { display: flex; gap: 6px; justify-content: flex-end; }
 .role-form-actions .btn { flex: 0 0 auto; min-width: 64px; }
 

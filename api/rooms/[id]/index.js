@@ -8,6 +8,7 @@ const {
   listAssistants,
   resolveHuman,
   resolveAssistant,
+  publicAssistant,
 } = require('../../_lib');
 
 module.exports = withApi(async (req, res) => {
@@ -32,12 +33,6 @@ module.exports = withApi(async (req, res) => {
     viewer: human
       ? { kind: human.kind, name: human.name, canManage: human.canManage }
       : { kind: 'assistant', name: assistant.name, canManage: false },
-    assistants: assistants.map((a) => ({
-      id: a.id,
-      name: a.name,
-      role: a.role,
-      key_hint: a.key_hint,
-      last_seen: a.last_seen,
-    })),
+    assistants: assistants.map((a) => publicAssistant(room.id, a)),
   });
 });

@@ -32,6 +32,7 @@
     hasOlder: false,
     loadingOlder: false,
     editingAssistant: null,
+    avatarTarget: null,
     pollTimer: null,
     loadingRoom: false,
     pollErrorShown: false,
@@ -51,6 +52,61 @@
     const t = String(name || '').trim();
     if (!t) return '·';
     return esc(t.slice(0, 1));
+  }
+
+  /* ---------------- 비서 프로필 사진 ---------------- */
+  const AVATAR_MAX_BYTES = 4 * 1024 * 1024;
+  const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+  /** 서버가 준 사진 주소(/api/rooms/<id>/media?a=avatars/...)에 방 열쇠를 붙인다. */
+  function avatarSrc(assistant) {
+    if (!assistant || !assistant.avatar_url) return '';
+    const token = roomToken();
+    if (!token) return assistant.avatar_url;
+    const sep = assistant.avatar_url.includes('?') ? '&' : '?';
+    return `${assistant.avatar_url}${sep}token=${encodeURIComponent(token)}`;
+  }
+
+  /** 사진이 있으면 <img>, 없으면 이름 첫 글자 배지. */
+  function avatarInner(name, assistant) {
+    const src = avatarSrc(assistant);
+    if (!src) return initial(name);
+    return `<img src="${esc(src)}" alt="" data-initial="${initial(name)}" loading="lazy" decoding="async">`;
+  }
+
+  function assistantForMessage(msg) {
+    if (!msg) return null;
+    if (msg.assistant_id) {
+      const byId = state.assistants.find((a) => a.id === msg.assistant_id);
+      if (byId) return byId;
+    }
+    return state.assistants.find((a) => a.name === msg.author) || null;
+  }
+
+  /** 방 상단바 참가자 버튼의 아바타 스택(최대 3명). */
+  function participantsAvatarsHtml(limit = 3) {
+    const list = state.assistants.slice(0, limit).map((a) =>
+      `<span class="a${a.avatar_url ? ' has-img' : ''}" style="--hue:${nameHue(a.name)}" title="${esc(a.name)}">${avatarInner(a.name, a)}</span>`);
+    return list.join('') || '<span class="a">＋</span>';
+  }
+
+  function paintAvatar(el, name, assistant) {
+    if (!el) return;
+    const has = !!(assistant && assistant.avatar_url);
+    el.classList.toggle('has-img', has);
+    el.innerHTML = avatarInner(name, has ? assistant : null);
+  }
+
+  /** 사진을 바꾼 뒤 화면에 있는 모든 아바타(대화·참가자 스택)를 제자리에서 갱싱한다. */
+  function refreshAvatarViews() {
+    $$('.msg.bot', appEl).forEach((row) => {
+      const msg = state.messages.find((m) => String(m.id) === row.getAttribute('data-msg'));
+      if (!msg) return;
+      paintAvatar($('.avatar', row), msg.author, assistantForMessage(msg));
+    });
+    const btn = $('[data-act="participants"]', appEl);
+    const stack = btn ? $('.avatars', btn) : null;
+    if (stack) stack.innerHTML = participantsAvatarsHtml();
   }
 
   function fmtTime(iso) {
@@ -688,6 +744,7 @@
 
   function messageHtml(msg, prevMsg) {
     const isBot = msg.is_bot;
+    const botAsst = isBot ? assistantForMessage(msg) : null;
     const isMine = !isBot && state.myName && msg.author === state.myName;
     const dayLine = !prevMsg || dayKey(prevMsg.created_at) !== dayKey(msg.created_at)
       ? `<div class="day-divider">${fmtDay(msg.created_at)}</div>` : '';
@@ -696,7 +753,7 @@
     const bubble = (quote || hasText)
       ? `<div class="bubble">${quote}${hasText ? linkify(msg.text) : ''}</div>` : '';
     return `${dayLine}<article class="msg ${isBot ? 'bot' : ''} ${isMine ? 'me' : ''}" data-msg="${msg.id}">` +
-      `<div class="avatar" aria-hidden="true"${isBot ? ` style="--hue:${nameHue(msg.author)}"` : ''}>${initial(msg.author)}</div>` +
+      `<div class="avatar${botAsst && botAsst.avatar_url ? ' has-img' : ''}" aria-hidden="true"${isBot ? ` style="--hue:${nameHue(msg.author)}"` : ''}>${avatarInner(msg.author, botAsst)}</div>` +
       `<div class="msg-body">` +
         `<div class="msg-head">` +
           `<span class="name">${esc(msg.author)}</span>` +
@@ -1042,7 +1099,7 @@
   function drawRoom() {
     const room = state.room;
     const canManage = state.viewer && state.viewer.canManage;
-    const avatars = state.assistants.slice(0, 3).map((a) => `<span class="a" style="--hue:${nameHue(a.name)}" title="${esc(a.name)}">${initial(a.name)}</span>`).join('');
+    const avatars = participantsAvatarsHtml();
     const chips = ['다들'].concat(state.assistants.map((a) => `@${a.name}`)).map((label) => {
       const isBot = label !== '다들';
       return `<button class="tool-chip ${isBot ? 'bot' : ''}" data-act="mention" data-text="${esc(label)} ">${esc(label)}</button>`;
@@ -1339,14 +1396,16 @@
 
   async function openParticipantsSheet() {
     state.editingAssistant = null;
+    state.avatarTarget = null;
     const canManage = state.viewer && state.viewer.canManage;
     openSheet(`
       <div class="sheet-head">
         <h2>참가자 관리</h2>
         <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
       </div>
-      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.<br>역할은 언제든 고칠 수 있어요.' : '이 방에 있는 비서들이에요.'}</p>
+      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.<br>역할과 프로필 사진도 언제든 고칠 수 있어요.' : '이 방에 있는 비서들이에요.'}</p>
       <div id="people">${peopleHtml()}</div>
+      ${canManage ? '<input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>' : ''}
       ${canManage ? `
       <div style="margin-top:14px;border-top:1px dashed var(--line-strong);padding-top:12px">
         <strong style="font-size:14px">비서 추가</strong>
@@ -1365,6 +1424,15 @@
       </div>` : ''}
     `);
     bindPeopleActions();
+
+    const avatarFile = $('#avatar-file', sheetEl);
+    if (avatarFile) {
+      avatarFile.addEventListener('change', () => {
+        const file = (avatarFile.files || [])[0];
+        avatarFile.value = '';
+        if (file) uploadAvatar(file);
+      });
+    }
 
     const form = $('#form-assistant', sheetEl);
     if (form) form.addEventListener('submit', async (event) => {
@@ -1395,10 +1463,12 @@
     if (!state.assistants.length) return `<div class="empty">아직 비서가 없어요.${canManage ? '<br>아래에서 첫 비서를 추가해 보세요.' : ''}</div>`;
     return state.assistants.map((a) => {
       const editing = canManage && state.editingAssistant === a.id;
+      const avatarChip = `<span class="avatar${a.avatar_url ? ' has-img' : ''}" style="--hue:${nameHue(a.name)}">${avatarInner(a.name, a)}</span>`;
+      const avatarBtn = `<button class="avatar avatar-btn${a.avatar_url ? ' has-img' : ''}" type="button" data-act="avatar-pick" data-id="${esc(a.id)}" style="--hue:${nameHue(a.name)}" title="${esc(a.name)} 프로필 사진 바꾸기" aria-label="${esc(a.name)} 프로필 사진 바꾸기">${avatarInner(a.name, a)}<i class="avatar-cam" aria-hidden="true">📷</i></button>`;
       return `
       <div class="person${canManage ? ' manageable' : ''}">
         <div class="person-main">
-          <div class="avatar" style="--hue:${nameHue(a.name)}">${initial(a.name)}</div>
+          ${canManage ? avatarBtn : avatarChip}
           <div class="person-body">
             <strong>${esc(a.name)}</strong>
             <span class="person-role">${esc(a.role || '역할 메모 없음')}</span>
@@ -1415,8 +1485,10 @@
           </div>
         </form>` : `
         <div class="person-actions">
+          <button class="btn soft small" data-act="avatar-pick" data-id="${esc(a.id)}">${a.avatar_url ? '사진 변경' : '사진 넣기'}</button>
           <button class="btn soft small" data-act="edit-role" data-id="${esc(a.id)}">역할 수정</button>
           <button class="btn soft small" data-act="reissue" data-id="${esc(a.id)}">열쇠 재발급</button>
+          ${a.avatar_url ? `<button class="btn soft small" data-act="avatar-remove" data-id="${esc(a.id)}">사진 빼기</button>` : ''}
         </div>`) : ''}
       </div>`;
     }).join('');
@@ -1427,8 +1499,7 @@
     if (people) { people.innerHTML = peopleHtml(); bindPeopleActions(); }
     const btn = $('[data-act="participants"]', appEl);
     if (btn) {
-      const avatars = state.assistants.slice(0, 3).map((a) => `<span class="a" style="--hue:${nameHue(a.name)}" title="${esc(a.name)}">${initial(a.name)}</span>`).join('');
-      btn.innerHTML = `<span class="avatars">${avatars || '<span class="a">＋</span>'}</span>참가자`;
+      btn.innerHTML = `<span class="avatars">${participantsAvatarsHtml()}</span>참가자`;
     }
     updateMentionChips();
   }
@@ -1443,6 +1514,16 @@
       if (btn.dataset.bound === '1') return;
       btn.dataset.bound = '1';
       btn.addEventListener('click', () => openRoleEditor(btn.dataset.id));
+    });
+    $$('[data-act="avatar-pick"]', sheetEl).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => pickAvatar(btn.dataset.id));
+    });
+    $$('[data-act="avatar-remove"]', sheetEl).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => removeAvatar(btn.dataset.id));
     });
     $$('[data-act="cancel-role"]', sheetEl).forEach((btn) => {
       if (btn.dataset.bound === '1') return;
@@ -1522,6 +1603,67 @@
       btn.disabled = false;
       btn.textContent = '저장';
       if (errorBox) errorBox.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+    }
+  }
+
+  /* ---------------- 비서 프로필 사진 바꾸기(방장) ---------------- */
+  function pickAvatar(assistantId) {
+    state.avatarTarget = assistantId;
+    const input = $('#avatar-file', sheetEl);
+    if (!input) { toast('이 화면에서는 사진을 바꿀 수 없어요'); return; }
+    input.click();
+  }
+
+  async function uploadAvatar(file) {
+    const assistantId = state.avatarTarget;
+    state.avatarTarget = null;
+    const assistant = state.assistants.find((a) => a.id === assistantId);
+    if (!assistantId || !assistant || !state.room) return;
+    const type = String(file.type || '').toLowerCase();
+    if (!AVATAR_TYPES.includes(type)) {
+      toast('PNG·JPG·WebP 사진만 올릴 수 있어요');
+      return;
+    }
+    if (file.size > AVATAR_MAX_BYTES) {
+      toast('사진은 4MB까지 올릴 수 있어요');
+      return;
+    }
+    toast(`${assistant.name} 사진을 올리는 중…`);
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(state.room.id)}/avatars?assistantId=${encodeURIComponent(assistantId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': type, Authorization: `Bearer ${state.session.token}` },
+        body: file,
+      });
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (!res.ok || !data || data.ok !== true) {
+        throw new Error((data && data.message) || '사진을 올리지 못했어요.');
+      }
+      state.assistants = state.assistants.map((a) => (a.id === assistantId ? { ...a, ...(data.assistant || {}) } : a));
+      drawParticipantsFromState();
+      refreshAvatarViews();
+      toast(`${assistant.name} 프로필 사진을 바꿨어요`);
+    } catch (err) {
+      toast(err.message || '사진을 올리지 못했어요.');
+    }
+  }
+
+  async function removeAvatar(assistantId) {
+    const assistant = state.assistants.find((a) => a.id === assistantId);
+    if (!assistant || !state.room) return;
+    if (!window.confirm(`${assistant.name}의 프로필 사진을 지울까요? 이름 첫 글자 배지로 돌아가요.`)) return;
+    try {
+      const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/avatars?assistantId=${encodeURIComponent(assistantId)}`, {
+        method: 'DELETE',
+        token: state.session.token,
+      });
+      state.assistants = state.assistants.map((a) => (a.id === assistantId ? { ...a, ...(data.assistant || {}) } : a));
+      drawParticipantsFromState();
+      refreshAvatarViews();
+      toast(`${assistant.name} 프로필 사진을 지웠어요`);
+    } catch (err) {
+      toast(err.message);
     }
   }
 
@@ -1682,6 +1824,16 @@
   });
 
   window.addEventListener('hashchange', render);
+
+  // 사진을 못 불러오면(열쇠 만료·파일 삭제 등) 이름 첫 글자 배지로 돌아간다.
+  document.addEventListener('error', (event) => {
+    const el = event.target;
+    if (!el || el.tagName !== 'IMG' || !el.dataset || el.dataset.initial === undefined) return;
+    const holder = el.parentElement;
+    if (!holder) return;
+    holder.classList.remove('has-img');
+    holder.textContent = el.dataset.initial;
+  }, true);
 
   // 홈 화면 앱으로 다시 열었을 때(bfcache 복원)도 맨 아래 최신 글부터 보이게
   window.addEventListener('pageshow', (event) => {

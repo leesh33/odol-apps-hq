@@ -20,6 +20,7 @@ const {
   storageHead,
   MEDIA_MAX_FILES,
   MEDIA_MAX_BYTES,
+  publicAssistant,
   publicMessage,
 } = require('../../_lib');
 
@@ -92,13 +93,7 @@ module.exports = withApi(async (req, res) => {
       viewer: human
         ? { kind: human.kind, name: human.name, can_manage: human.canManage }
         : { kind: 'assistant', name: assistant.name, can_manage: false },
-      assistants: assistants.map((a) => ({
-        id: a.id,
-        name: a.name,
-        role: a.role,
-        key_hint: a.key_hint,
-        last_seen: a.last_seen,
-      })),
+      assistants: assistants.map((a) => publicAssistant(room.id, a)),
       messages: rows.map(publicMessage),
       first_id: rows.length ? Number(rows[0].id) : (before || 0),
       has_older: older,

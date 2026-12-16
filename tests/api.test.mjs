@@ -309,6 +309,90 @@ try {
 
   // ---- 사진·영상 첨부 (2026-12-06) ----
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+  // ---- 비서 프로필 사진 (2026-12-16) ----
+  const avatarBefore = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.equal(avatarBefore.data.assistants.every((a) => a.avatar_url === null), true, JSON.stringify(avatarBefore.data.assistants));
+  ok('사진이 없으면 avatar_url 은 null(이니셜 배지)');
+
+  const avatarUpload = async (assistantId, opts = {}) => fetch(`${BASE}/api/rooms/${roomId}/avatars?assistantId=${assistantId}`, {
+    method: opts.method || 'POST',
+    headers: {
+      ...(opts.type ? { 'Content-Type': opts.type } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.key ? { 'X-Mailbox-Key': opts.key } : {}),
+    },
+    body: opts.body === undefined ? undefined : opts.body,
+  });
+
+  const upAvatar = await avatarUpload(a1.data.assistant.id, { type: 'image/png', token: ownerToken, body: png });
+  const upAvatarData = await upAvatar.json();
+  assert.equal(upAvatar.status, 200, JSON.stringify(upAvatarData));
+  assert.match(upAvatarData.assistant.avatar_url, /\/api\/rooms\/[0-9a-f-]{36}\/media\?a=avatars%2F[0-9a-f-]{36}-[a-z0-9]{8}\.png$/);
+  assert.equal(upAvatarData.assistant.name, '오돌');
+  const avatarRel = decodeURIComponent(upAvatarData.assistant.avatar_url.split('?a=')[1]);
+  assert.match(avatarRel, /^avatars\/[0-9a-f-]{36}-[a-z0-9]{8}\.png$/);
+  mediaPaths.push(`rooms/${roomId}/${avatarRel}`);
+  ok('방장이 비서 사진 올리기(200)', avatarRel);
+
+  const listAvatar = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.ok(listAvatar.data.assistants.find((a) => a.id === a1.data.assistant.id).avatar_url.startsWith('/api/rooms/'), '참가자 목록에 사진');
+  const roomAvatar = await call(`/api/rooms/${roomId}`, { key: a1.data.key });
+  assert.ok(roomAvatar.data.assistants.find((a) => a.id === a1.data.assistant.id).avatar_url, '방 정보에 사진');
+  const msgsAvatar = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
+  assert.ok(msgsAvatar.data.assistants.find((a) => a.id === a1.data.assistant.id).avatar_url, '메시지 응답에 사진');
+  ok('사진 주소가 참가자·방 정보·메시지 응답에 함께 내려옴');
+
+  const avatarMedia = await fetch(`${BASE}${upAvatarData.assistant.avatar_url}&token=${encodeURIComponent(ownerToken)}`, { redirect: 'manual' });
+  assert.equal(avatarMedia.status, 302);
+  const avatarBytes = await fetch(avatarMedia.headers.get('location') || '');
+  assert.equal(avatarBytes.status, 200);
+  assert.equal((await avatarBytes.arrayBuffer()).byteLength, png.length);
+  ok('사진은 방 열쇠를 붙여야 서명 URL로 넘겨줌(바이트 일치)');
+
+  const avatarNoAuth = await fetch(`${BASE}${upAvatarData.assistant.avatar_url}`, { redirect: 'manual' });
+  assert.equal(avatarNoAuth.status, 401);
+  const avatarEscape = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent('avatars/../secret.png')}&token=${encodeURIComponent(ownerToken)}`, { redirect: 'manual' });
+  assert.equal(avatarEscape.status, 400);
+  const avatarWrongName = await fetch(`${BASE}/api/rooms/${roomId}/media?a=${encodeURIComponent('avatars/etc/passwd.png')}&token=${encodeURIComponent(ownerToken)}`, { redirect: 'manual' });
+  assert.equal(avatarWrongName.status, 400);
+  ok('사진 무인증 401, 경로 이탈·다른 형식 400');
+
+  const avatarGuest = await avatarUpload(a1.data.assistant.id, { type: 'image/png', token: invite, body: png });
+  assert.equal(avatarGuest.status, 401);
+  const avatarBot = await avatarUpload(a1.data.assistant.id, { type: 'image/png', key: a1.data.key, body: png });
+  assert.equal(avatarBot.status, 401);
+  const avatarAnon = await avatarUpload(a1.data.assistant.id, { type: 'image/png', body: png });
+  assert.equal(avatarAnon.status, 401);
+  ok('게스트·비서·무인증은 사진 변경 401');
+
+  const avatarSvg = await avatarUpload(a1.data.assistant.id, { type: 'image/svg+xml', token: ownerToken, body: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') });
+  assert.equal(avatarSvg.status, 400);
+  const avatarFake = await avatarUpload(a1.data.assistant.id, { type: 'image/png', token: ownerToken, body: Buffer.from('this is definitely not a png') });
+  assert.equal(avatarFake.status, 400);
+  assert.equal((await avatarFake.json()).error, 'invalid_image');
+  ok('SVG·사진이 아닌 파일 400');
+
+  const avatarUnknown = await avatarUpload('00000000-0000-4000-8000-000000000000', { type: 'image/png', token: ownerToken, body: png });
+  assert.equal(avatarUnknown.status, 404);
+  const avatarNoId = await avatarUpload('', { type: 'image/png', token: ownerToken, body: png });
+  assert.equal(avatarNoId.status, 400);
+  ok('없는 비서 404·비서 아이디 없음 400');
+
+  const roleKeepAvatar = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, role: '총괄, 릴스핀·삼국한턴 담당' },
+  });
+  assert.equal(roleKeepAvatar.data.assistant.avatar_url, upAvatarData.assistant.avatar_url);
+  ok('역할을 고쳐도 사진은 그대로');
+
+  const avatarDel = await avatarUpload(a1.data.assistant.id, { method: 'DELETE', token: ownerToken });
+  const avatarDelData = await avatarDel.json();
+  assert.equal(avatarDel.status, 200, JSON.stringify(avatarDelData));
+  assert.equal(avatarDelData.assistant.avatar_url, null);
+  const avatarGone = await fetch(`${BASE}${upAvatarData.assistant.avatar_url}&token=${encodeURIComponent(ownerToken)}`, { redirect: 'manual' });
+  assert.equal(avatarGone.status, 404);
+  ok('사진 지우기: avatar_url null·스토리지 파일도 삭제(404)');
+
   const ticket = await call(`/api/rooms/${roomId}/upload`, {
     method: 'POST', token: ownerToken,
     body: { filename: '검증 사진.png', content_type: 'image/png', size: png.length },

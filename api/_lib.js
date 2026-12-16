@@ -24,6 +24,12 @@ const MEDIA_TYPES = {
 };
 const MEDIA_FILE_RE = /^[a-z0-9-]{8,64}\.(jpg|jpeg|png|webp|gif|heic|heif|mp4|mov|webm|m4v)$/i;
 
+// 비서 프로필 사진 — 방 폴더 아래 avatars/ 에만 두고, PNG·JPG·WebP 만 받는다.
+const AVATAR_MAX_BYTES = Number(process.env.HQ_AVATAR_MAX_BYTES || 4194304); // 4MB (Vercel 본문 한도 4.5MB 이내)
+const AVATAR_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+// avatars/<비서 id>-<버전>.png — 사진을 바꾸면 파일 이름이 바뀌어 브라우저 캐시가 남지 않는다.
+const AVATAR_FILE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-[a-z0-9]{6,12})?\.(?:png|jpg|webp)$/i;
+
 class ApiError extends Error {
   constructor(status, code, message) {
     super(message || code);
@@ -137,6 +143,60 @@ function safeMediaFile(value) {
 
 function mediaPath(roomId, file) {
   return `rooms/${roomId}/${file}`;
+}
+
+/** 비서 사진 경로(avatars/<파일>)만 허용 — 그 밖의 하위 경로는 거른다. */
+function safeAvatarPath(value) {
+  const path = String(value == null ? '' : value).trim();
+  const m = /^avatars\/(.+)$/.exec(path);
+  if (!m) return '';
+  return AVATAR_FILE_RE.test(m[1]) ? `avatars/${m[1]}` : '';
+}
+
+/** 첨부 파일(uuid.ext) 또는 비서 사진(avatars/<비서 id>-<버전>.ext) 경로. */
+function safeMediaPath(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (/^avatars\//.test(raw)) return safeAvatarPath(raw);
+  return safeMediaFile(raw);
+}
+
+function avatarType(value) {
+  const raw = String(value || '').split(';')[0].trim().toLowerCase();
+  const type = raw === 'image/jpg' ? 'image/jpeg' : raw;
+  return AVATAR_TYPES[type] ? type : '';
+}
+
+/** 사진 알맹이가 실제로 PNG·JPG·WebP 인지 앞부분 바이트로 확인한다. */
+function looksLikeImage(buffer, type) {
+  if (!buffer || buffer.length < 12) return false;
+  if (type === 'image/png') {
+    return buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
+  if (type === 'image/jpeg') return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (type === 'image/webp') {
+    return buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
+/** 사진 파일 이름 — 비서 id + 짧은 버전 토큰. */
+function avatarFileName(assistantId, type) {
+  const ext = AVATAR_TYPES[type] || 'png';
+  return `${String(assistantId).toLowerCase()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+}
+
+/** 비서 한 명을 화면·API에 내려줄 모양으로. 사진이 없으면 avatar_url 은 null. */
+function publicAssistant(roomId, row) {
+  if (!row) return null;
+  const path = safeAvatarPath(row.avatar_path);
+  return {
+    id: row.id,
+    name: row.name,
+    role: row.role,
+    key_hint: row.key_hint,
+    last_seen: row.last_seen,
+    avatar_url: path ? `/api/rooms/${roomId}/media?a=${encodeURIComponent(path)}` : null,
+  };
 }
 
 function newMediaFile(type) {
@@ -282,7 +342,7 @@ async function getSpace(spaceId) {
 }
 
 async function listAssistants(roomId) {
-  return (await db(`mailbox_assistants?room_id=eq.${roomId}&select=id,name,role,key_hint,created_at,last_seen&order=created_at.asc`)) || [];
+  return (await db(`mailbox_assistants?room_id=eq.${roomId}&select=id,name,role,key_hint,created_at,last_seen,avatar_path&order=created_at.asc`)) || [];
 }
 
 /**
@@ -402,6 +462,13 @@ module.exports = {
   mediaExt,
   safeFilename,
   safeMediaFile,
+  safeMediaPath,
+  safeAvatarPath,
+  avatarType,
+  avatarFileName,
+  looksLikeImage,
+  AVATAR_MAX_BYTES,
+  publicAssistant,
   mediaPath,
   newMediaFile,
   signedUpload,
