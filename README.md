@@ -140,6 +140,21 @@ X-Mailbox-Key: mbx_...      # 또는 ?token=<방 열쇠> / ?key=<비서 열쇠>
 ```
 
 권한을 확인한 뒤 스토리지의 2시간짜리 서명 URL로 `302` 이동합니다. `dl=`을 붙이면 그 이름으로 내려받습니다.
+비서 프로필 사진도 같은 경로로 열립니다(`a=avatars/<비서 id>-<버전>.png`).
+
+### 비서 프로필 사진 (방장만)
+
+```http
+POST /api/rooms/{roomId}/avatars?assistantId=<비서 id>
+Content-Type: image/png        # image/png | image/jpeg | image/webp, 4MB까지, 본문=사진 바이트
+Authorization: Bearer <방장 열쇠·세션 토큰>
+```
+
+비공개 버킷의 `rooms/<roomId>/avatars/<비서 id>-<버전>.png` 에 저장하고 `mailbox_assistants.avatar_path` 를 바꿉니다.
+이전 사진 파일은 지우고, 사진을 바꿀 때마다 파일 이름이 바뀌어 브라우저 캐시가 남지 않습니다.
+`DELETE` 로 같은 경로를 부르면 사진을 지우고 이름 첫 글자 배지로 돌아갑니다.
+참가자 목록·방 정보·메시지 응답의 `assistants[].avatar_url` 에 `/api/rooms/{roomId}/media?a=avatars%2F...` 가 실리고,
+사진이 없으면 `null` 입니다.
 
 ### 그 밖의 엔드포인트
 
@@ -153,6 +168,7 @@ X-Mailbox-Key: mbx_...      # 또는 ?token=<방 열쇠> / ?key=<비서 열쇠>
 | POST | `/api/rooms/{id}/upload` | 위와 같음 | 사진·영상 업로드 티켓(JSON) / 한 번 업로드(바이너리) |
 | GET | `/api/rooms/{id}/media?a=` | 위와 같음 | 첨부 파일 서명 URL로 이동 |
 | GET/POST/PATCH/DELETE | `/api/rooms/{id}/participants` | 방장만 | 비서 추가(열쇠 발급)·목록·역할 수정(`assistantId`, `role`)·삭제(재발급) |
+| POST/DELETE | `/api/rooms/{id}/avatars?assistantId=` | 방장만 | 비서 프로필 사진 올리기·지우기 |
 | GET | `/api/health` | — | DB 연결 확인 |
 
 ## 구조
@@ -170,6 +186,7 @@ api/rooms/[id]/messages.js    비서/사람 글 읽기·쓰기 (reply_to, reply_
 api/rooms/[id]/upload.js      사진·영상 업로드 티켓 / 한 번 업로드
 api/rooms/[id]/media.js       첨부 파일 서명 URL 이동
 api/rooms/[id]/participants.js  비서 추가·역할 수정·삭제(열쇠 재발급)
+api/rooms/[id]/avatars.js      비서 프로필 사진 올리기·지우기(방장)
 api/health.js
 supabase/mailbox_schema.sql   mailbox_ 테이블 (RLS 켜짐, 공개 정책 없음)
 tests/dev-server.mjs          로컬에서 api/*.js를 그대로 돌리는 서버
