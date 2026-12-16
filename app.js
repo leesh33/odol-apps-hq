@@ -1473,8 +1473,9 @@
       input.focus();
       const end = input.value.length;
       try { input.setSelectionRange(end, end); } catch (e) { /* 무시 */ }
-      if (form.scrollIntoView) form.scrollIntoView({ block: 'nearest' });
     }
+    // 입력칸과 저장·취소 버튼이 한 화면에 들어오게 시트를 스크롤한다.
+    if (form && form.scrollIntoView) form.scrollIntoView({ block: 'center' });
   }
 
   async function saveRole(form) {
