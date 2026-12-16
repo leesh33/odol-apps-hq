@@ -60,6 +60,28 @@ module.exports = withApi(async (req, res) => {
     }
   }
 
+  // 비서 역할(role) 수정 — 이름·열쇠는 건드리지 않는다.
+  if (req.method === 'PATCH' || req.method === 'PUT') {
+    const body = readBody(req);
+    const assistantId = String(body.assistantId || req.query.assistantId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(assistantId)) throw new ApiError(400, 'invalid_assistant', '바꿀 비서를 확인할 수 없습니다.');
+    const role = requireText(body.role, { field: '역할', min: 1, max: 80 });
+
+    const rows = await db(`mailbox_assistants?id=eq.${assistantId}&room_id=eq.${room.id}&select=id`);
+    if (!rows || !rows.length) throw new ApiError(404, 'assistant_not_found', '이 방에 없는 비서입니다.');
+
+    const updated = await db(`mailbox_assistants?id=eq.${assistantId}&room_id=eq.${room.id}`, {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body: { role },
+    });
+    const row = (updated && updated[0]) || {};
+    return sendJson(res, 200, {
+      ok: true,
+      assistant: { id: row.id || assistantId, name: row.name, role: row.role || role, key_hint: row.key_hint || '', last_seen: row.last_seen || null },
+    });
+  }
+
   if (req.method === 'DELETE') {
     const assistantId = String(req.query.assistantId || '');
     if (!/^[0-9a-f-]{36}$/i.test(assistantId)) throw new ApiError(400, 'invalid_assistant');

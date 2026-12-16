@@ -273,6 +273,68 @@ def main():
         time.sleep(1.0)
         check("참가자 시트에 비서 2명", page.locator(".person").count() == 2)
         shot(page, args.out, "07-participants.png")
+
+        # ---- 비서 역할 수정 (방장) ----
+        check("참가자마다 역할 수정 버튼", page.locator('[data-act="edit-role"]').count() == 2)
+        page.locator(".person").nth(0).locator('[data-act="edit-role"]').click()
+        page.wait_for_selector(".role-form", timeout=5000)
+        check("역할 수정 폼: 기존 역할이 채워짐", page.input_value(".role-form input[name=role]") == "일정·배포 담당", page.input_value(".role-form input[name=role]"))
+        check("역할 입력칸에 바로 초점", page.evaluate("() => !!document.activeElement && document.activeElement.name === 'role'"))
+        shot(page, args.out, "07b-role-edit.png")
+
+        # 빈 값은 저장하지 않고 안내
+        page.fill(".role-form input[name=role]", "   ")
+        page.click(".role-form button[type=submit]")
+        page.wait_for_selector(".role-form .error-box", timeout=5000)
+        check("빈 역할: 안내 문구", "역할을 한 글자 이상" in page.locator(".role-form .error-box").inner_text())
+        st, info_pre = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        pre_role = [a for a in info_pre.get("assistants", []) if a["name"] == "오돌"][0]["role"]
+        check("빈 역할은 DB에도 저장 안 됨", pre_role == "일정·배포 담당", pre_role)
+        shot(page, args.out, "07c-role-empty.png")
+
+        # 새 역할 저장 → 화면·DB 동시 반영
+        page.fill(".role-form input[name=role]", "총괄, 릴스핀·삼국한턴·인생한턴 담당")
+        page.click(".role-form button[type=submit]")
+        page.wait_for_selector(".role-form", state="detached", timeout=10000)
+        time.sleep(0.6)
+        row_text = page.locator(".person").nth(0).inner_text()
+        check("저장 즉시 화면에 새 역할", "릴스핀·삼국한턴·인생한턴" in row_text, row_text.replace("\n", " / "))
+        check("저장 완료 안내(토스트)", "역할을 바꿨어요" in (page.locator("#toast").text_content() or ""))
+        st, info_post = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        saved_role = [a for a in info_post.get("assistants", []) if a["name"] == "오돌"][0]["role"]
+        check("DB에 저장된 역할", saved_role == "총괄, 릴스핀·삼국한턴·인생한턴 담당", saved_role)
+        check("저장 후 열쇠 재발급 버튼 유지", page.locator('[data-act="reissue"]').count() == 2)
+        sheet_metrics = page.evaluate("""() => {
+          const doc = document.documentElement;
+          const card = document.querySelector('.sheet-card');
+          const btns = Array.from(document.querySelectorAll('.person-actions .btn, .role-form-actions .btn')).map(b => b.getBoundingClientRect());
+          const fields = Array.from(document.querySelectorAll('.role-form .input')).map(i => i.getBoundingClientRect());
+          return {
+            scrollW: doc.scrollWidth, clientW: doc.clientWidth,
+            cardScrollW: card ? card.scrollWidth : 0, cardClientW: card ? card.clientWidth : 0,
+            btnOverflow: btns.filter(b => b.right > doc.clientWidth + 1 || b.left < -1).length,
+            fieldOverflow: fields.filter(b => b.right > doc.clientWidth + 1 || b.left < -1).length,
+            btnCount: btns.length, fieldCount: fields.length
+          };
+        }""")
+        check("역할 수정 UI 가로 넘침 없음",
+              sheet_metrics["scrollW"] <= sheet_metrics["clientW"] + 1 and sheet_metrics["cardScrollW"] <= sheet_metrics["cardClientW"] + 1
+              and sheet_metrics["btnOverflow"] == 0 and sheet_metrics["fieldOverflow"] == 0,
+              f'{sheet_metrics["scrollW"]}/{sheet_metrics["clientW"]} 카드 {sheet_metrics["cardScrollW"]}/{sheet_metrics["cardClientW"]} 버튼 {sheet_metrics["btnCount"]}')
+        shot(page, args.out, "07d-role-saved.png")
+
+        # 취소하면 저장되지 않는다
+        page.locator(".person").nth(1).locator('[data-act="edit-role"]').click()
+        page.wait_for_selector(".role-form", timeout=5000)
+        page.fill(".role-form input[name=role]", "저장하면 안 되는 역할")
+        page.click('[data-act="cancel-role"]')
+        page.wait_for_selector(".role-form", state="detached", timeout=5000)
+        time.sleep(0.3)
+        check("취소하면 저장 안 됨", "저장하면 안 되는 역할" not in page.locator(".person").nth(1).inner_text())
+        st, info_cancel = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        cancel_role = [a for a in info_cancel.get("assistants", []) if a["name"] == "오돌2"][0]["role"]
+        check("취소 후 DB 역할 그대로", cancel_role == "앱 피드백 담당", cancel_role)
+
         page.click('[data-act="close-sheet"]')
         time.sleep(0.25)
 

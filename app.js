@@ -31,6 +31,7 @@
     lastId: 0,
     hasOlder: false,
     loadingOlder: false,
+    editingAssistant: null,
     pollTimer: null,
     loadingRoom: false,
     pollErrorShown: false,
@@ -1337,13 +1338,14 @@
   }
 
   async function openParticipantsSheet() {
+    state.editingAssistant = null;
     const canManage = state.viewer && state.viewer.canManage;
     openSheet(`
       <div class="sheet-head">
         <h2>참가자 관리</h2>
         <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
       </div>
-      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.' : '이 방에 있는 비서들이에요.'}</p>
+      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.<br>역할은 언제든 고칠 수 있어요.' : '이 방에 있는 비서들이에요.'}</p>
       <div id="people">${peopleHtml()}</div>
       ${canManage ? `
       <div style="margin-top:14px;border-top:1px dashed var(--line-strong);padding-top:12px">
@@ -1389,16 +1391,35 @@
   }
 
   function peopleHtml() {
-    if (!state.assistants.length) return `<div class="empty">아직 비서가 없어요.${state.viewer && state.viewer.canManage ? '<br>아래에서 첫 비서를 추가해 보세요.' : ''}</div>`;
-    return state.assistants.map((a) => `
-      <div class="person">
-        <div class="avatar" style="--hue:${nameHue(a.name)}">${initial(a.name)}</div>
-        <div class="person-body">
-          <strong>${esc(a.name)}</strong>
-          <span>${esc(a.role || '역할 메모 없음')} · 열쇠 ${esc(a.key_hint || '')}</span>
+    const canManage = state.viewer && state.viewer.canManage;
+    if (!state.assistants.length) return `<div class="empty">아직 비서가 없어요.${canManage ? '<br>아래에서 첫 비서를 추가해 보세요.' : ''}</div>`;
+    return state.assistants.map((a) => {
+      const editing = canManage && state.editingAssistant === a.id;
+      return `
+      <div class="person${canManage ? ' manageable' : ''}">
+        <div class="person-main">
+          <div class="avatar" style="--hue:${nameHue(a.name)}">${initial(a.name)}</div>
+          <div class="person-body">
+            <strong>${esc(a.name)}</strong>
+            <span class="person-role">${esc(a.role || '역할 메모 없음')}</span>
+            <span class="person-key">열쇠 ${esc(a.key_hint || '')}</span>
+          </div>
         </div>
-        ${state.viewer && state.viewer.canManage ? `<button class="btn soft small" data-act="reissue" data-id="${esc(a.id)}">열쇠 재발급</button>` : ''}
-      </div>`).join('');
+        ${canManage ? (editing ? `
+        <form class="role-form" data-id="${esc(a.id)}" autocomplete="off">
+          <input class="input" name="role" maxlength="80" value="${esc(a.role || '')}" placeholder="예: 전체 서포터" aria-label="${esc(a.name)} 역할" required>
+          <div id="role-error"></div>
+          <div class="role-form-actions">
+            <button class="btn small" type="submit">저장</button>
+            <button class="btn soft small" type="button" data-act="cancel-role">취소</button>
+          </div>
+        </form>` : `
+        <div class="person-actions">
+          <button class="btn soft small" data-act="edit-role" data-id="${esc(a.id)}">역할 수정</button>
+          <button class="btn soft small" data-act="reissue" data-id="${esc(a.id)}">열쇠 재발급</button>
+        </div>`) : ''}
+      </div>`;
+    }).join('');
   }
 
   function drawParticipantsFromState() {
@@ -1418,6 +1439,89 @@
       btn.dataset.bound = '1';
       btn.addEventListener('click', () => reissueKey(btn.dataset.id));
     });
+    $$('[data-act="edit-role"]', sheetEl).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => openRoleEditor(btn.dataset.id));
+    });
+    $$('[data-act="cancel-role"]', sheetEl).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => {
+        state.editingAssistant = null;
+        drawParticipantsFromState();
+      });
+    });
+    $$('.role-form', sheetEl).forEach((form) => {
+      if (form.dataset.bound === '1') return;
+      form.dataset.bound = '1';
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        saveRole(form);
+      });
+    });
+  }
+
+  const ROLE_MAX = 80;
+
+  function openRoleEditor(assistantId) {
+    state.editingAssistant = assistantId;
+    drawParticipantsFromState();
+    const form = $('.role-form', sheetEl);
+    const input = form ? $('input[name="role"]', form) : null;
+    if (input) {
+      input.focus();
+      const end = input.value.length;
+      try { input.setSelectionRange(end, end); } catch (e) { /* 무시 */ }
+      if (form.scrollIntoView) form.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  async function saveRole(form) {
+    const id = form.dataset.id;
+    const assistant = state.assistants.find((a) => a.id === id);
+    if (!assistant) return;
+    const input = $('input[name="role"]', form);
+    const errorBox = $('#role-error', form);
+    const btn = $('button[type="submit"]', form);
+    const role = input ? input.value.replace(/\s+/g, ' ').trim() : '';
+
+    if (!role) {
+      if (errorBox) errorBox.innerHTML = '<div class="error-box">역할을 한 글자 이상 적어 주세요.</div>';
+      if (input) input.focus();
+      return;
+    }
+    if (role.length > ROLE_MAX) {
+      if (errorBox) errorBox.innerHTML = `<div class="error-box">역할은 ${ROLE_MAX}자까지 적을 수 있어요.</div>`;
+      return;
+    }
+    if (role === (assistant.role || '')) {
+      state.editingAssistant = null;
+      drawParticipantsFromState();
+      toast('바뀐 내용이 없어요');
+      return;
+    }
+
+    if (errorBox) errorBox.innerHTML = '';
+    btn.disabled = true;
+    btn.textContent = '저장 중…';
+    if (input) input.readOnly = true;
+    try {
+      const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants`, {
+        method: 'PATCH',
+        token: state.session.token,
+        body: { assistantId: id, role },
+      });
+      state.assistants = state.assistants.map((a) => (a.id === id ? { ...a, ...(data.assistant || {}), role } : a));
+      state.editingAssistant = null;
+      drawParticipantsFromState();
+      toast(`${assistant.name} 역할을 바꿨어요`);
+    } catch (err) {
+      if (input) input.readOnly = false;
+      btn.disabled = false;
+      btn.textContent = '저장';
+      if (errorBox) errorBox.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+    }
   }
 
   async function reissueKey(assistantId) {

@@ -115,6 +115,73 @@ try {
   assert.equal(dup.status, 409);
   ok('같은 이름 비서 409 거부');
 
+  // ---- 비서 역할 수정 (PATCH) ----
+  const listBefore = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.equal(listBefore.status, 200, JSON.stringify(listBefore.data));
+  assert.equal(listBefore.data.assistants.find((a) => a.id === a1.data.assistant.id).role, '일정·배포 담당');
+  assert.ok(!JSON.stringify(listBefore.data).includes(a1.data.key), '열쇠 원문은 내려주지 않는다');
+  ok('참가자 목록: 역할·열쇠 힌트');
+
+  const patch = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, role: '  총괄, 릴스핀·삼국한턴 담당  ' },
+  });
+  assert.equal(patch.status, 200, JSON.stringify(patch.data));
+  assert.equal(patch.data.assistant.role, '총괄, 릴스핀·삼국한턴 담당');
+  assert.equal(patch.data.assistant.name, '오돌');
+  ok('비서 역할 수정: 앞뒤 공백 제거 후 저장', patch.data.assistant.role);
+
+  const listAfter = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.equal(listAfter.data.assistants.find((a) => a.id === a1.data.assistant.id).role, '총괄, 릴스핀·삼국한턴 담당');
+  const roomAfter = await call(`/api/rooms/${roomId}`, { key: a1.data.key });
+  assert.equal(roomAfter.data.assistants.find((a) => a.id === a1.data.assistant.id).role, '총괄, 릴스핀·삼국한턴 담당');
+  ok('수정한 역할이 목록·비서 시점 방 정보에 바로 반영');
+
+  const keyStillOk = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
+  assert.equal(keyStillOk.status, 200);
+  ok('역할 수정 후 기존 열쇠 유지');
+
+  const emptyRole = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, role: '   ' },
+  });
+  assert.equal(emptyRole.status, 400, JSON.stringify(emptyRole.data));
+  assert.equal(emptyRole.data.error, 'invalid_input');
+  ok('빈 역할 400 거부', emptyRole.data.message);
+
+  const longRole = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, role: '가'.repeat(120) },
+  });
+  assert.equal(longRole.status, 200);
+  assert.equal(longRole.data.assistant.role.length, 80);
+  ok('80자 초과 역할은 80자로 잘림');
+
+  await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, role: '일정·배포 담당' },
+  });
+
+  const patchNoAuth = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', body: { assistantId: a1.data.assistant.id, role: '몰래' },
+  });
+  assert.equal(patchNoAuth.status, 401);
+  const patchBot = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', key: a1.data.key, body: { assistantId: a1.data.assistant.id, role: '스스로' },
+  });
+  assert.equal(patchBot.status, 401);
+  const patchGuest = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: invite, body: { assistantId: a1.data.assistant.id, role: '게스트가' },
+  });
+  assert.equal(patchGuest.status, 401);
+  ok('무인증·비서 열쇠·게스트 초대의 역할 수정 401');
+
+  const patchUnknown = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: '00000000-0000-4000-8000-000000000000', role: '없는 비서' },
+  });
+  assert.equal(patchUnknown.status, 404);
+  const patchBadId = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { role: '아이디 없음' },
+  });
+  assert.equal(patchBadId.status, 400);
+  ok('없는 비서 404, 비서 아이디 없음 400');
+
   // 비서용 GET (헤더)
   const botGet = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
   assert.equal(botGet.status, 200, JSON.stringify(botGet.data));

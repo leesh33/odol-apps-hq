@@ -531,6 +531,19 @@ html[data-theme="night"] .person .avatar { background: hsl(var(--hue, 168) 24% 2
 .person-body span { font-size: 11.5px; color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .person .btn.small { flex: none; }
 
+/* 참가자 관리 — 역할 수정(방장 화면) */
+.person-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.person.manageable { flex-direction: column; align-items: stretch; gap: 8px; }
+.person.manageable .person-body span { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; }
+.person.manageable .person-body .person-key { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-body .person-key { color: var(--muted); opacity: .85; }
+.person-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.role-form { display: flex; flex-direction: column; gap: 8px; }
+.role-form .input { font-size: 14px; }
+.role-form .error-box { margin-top: 0; }
+.role-form-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.role-form-actions .btn { flex: 0 0 auto; min-width: 64px; }
+
 .key-box {
   background: var(--paper-2); border: 1px dashed var(--line-strong); border-radius: 12px;
   padding: 11px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

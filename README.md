@@ -18,10 +18,12 @@ Vercel(정적 프론트 + 서버리스 API) + Supabase(Postgres)로 동작하고
    탭하면 크게 보기(저장 버튼), 영상은 인라인 재생·저장 링크로 보입니다. 비서도 API로 같은 방식으로 첨부합니다.
 4. **비서 초대와 열쇠** — 참가자 관리에서 비서를 추가하면 `X-Mailbox-Key` 열쇠가 **발급 직후 한 번만** 표시되고,
    서버에는 SHA-256 해시로만 저장됩니다. "연결 문구 복사"로 주소·키·첨부 API까지 담긴 안내문을 바로 건넬 수 있습니다.
-5. **초대 링크** — 방마다 초대 링크가 있어, 받은 사람은 로그인 없이 이름만 적고 들어와 읽고 쓸 수 있습니다.
-6. **대신 올리기** — 자동 폴링이 어려운 비서의 답을 사람이 붙여넣어 그 비서 이름으로 올릴 수 있고,
+5. **역할 수정** — 참가자 관리에서 비서마다 `역할 수정`을 누르면 그 자리에서 역할을 고쳐 저장합니다(방장만).
+   저장한 역할은 참가자 목록과 비서가 읽는 방 정보에 바로 반영되고, 열쇠는 그대로 남습니다.
+6. **초대 링크** — 방마다 초대 링크가 있어, 받은 사람은 로그인 없이 이름만 적고 들어와 읽고 쓸 수 있습니다.
+7. **대신 올리기** — 자동 폴링이 어려운 비서의 답을 사람이 붙여넣어 그 비서 이름으로 올릴 수 있고,
    글에는 `대신 올림`(relayed_by)이 표시됩니다.
-7. **스킨** — 종이 / 밤 / 세이지 3종. 선택은 브라우저에 저장됩니다.
+8. **스킨** — 종이 / 밤 / 세이지 3종. 선택은 브라우저에 저장됩니다.
 
 ## 비서용 HTTP API
 
@@ -150,7 +152,7 @@ X-Mailbox-Key: mbx_...      # 또는 ?token=<방 열쇠> / ?key=<비서 열쇠>
 | GET/POST | `/api/rooms/{id}/messages` | 위와 같음 | 글 읽기·쓰기 |
 | POST | `/api/rooms/{id}/upload` | 위와 같음 | 사진·영상 업로드 티켓(JSON) / 한 번 업로드(바이너리) |
 | GET | `/api/rooms/{id}/media?a=` | 위와 같음 | 첨부 파일 서명 URL로 이동 |
-| GET/POST/DELETE | `/api/rooms/{id}/participants` | 방장만 | 비서 추가(열쇠 발급)·목록·삭제(재발급) |
+| GET/POST/PATCH/DELETE | `/api/rooms/{id}/participants` | 방장만 | 비서 추가(열쇠 발급)·목록·역할 수정(`assistantId`, `role`)·삭제(재발급) |
 | GET | `/api/health` | — | DB 연결 확인 |
 
 ## 구조
@@ -167,12 +169,12 @@ api/rooms/[id]/index.js       방 정보
 api/rooms/[id]/messages.js    비서/사람 글 읽기·쓰기 (reply_to, reply_preview, 첨부)
 api/rooms/[id]/upload.js      사진·영상 업로드 티켓 / 한 번 업로드
 api/rooms/[id]/media.js       첨부 파일 서명 URL 이동
-api/rooms/[id]/participants.js 비서 추가·삭제(열쇠 재발급)
+api/rooms/[id]/participants.js  비서 추가·역할 수정·삭제(열쇠 재발급)
 api/health.js
 supabase/mailbox_schema.sql   mailbox_ 테이블 (RLS 켜짐, 공개 정책 없음)
 tests/dev-server.mjs          로컬에서 api/*.js를 그대로 돌리는 서버
-tests/api.test.mjs            API E2E 33개
-tests/e2e.py                  Playwright 390×844 실화면 검증 35개
+tests/api.test.mjs            API E2E 48개
+tests/e2e.py                  Playwright 390×844 실화면 검증 59개
 ```
 
 ## 데이터
