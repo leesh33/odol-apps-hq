@@ -182,6 +182,107 @@ try {
   assert.equal(patchBadId.status, 400);
   ok('없는 비서 404, 비서 아이디 없음 400');
 
+  // ---- 비서 현황판 (status: 2026-12-21) ----
+  const boardDefault = await call(`/api/rooms/${roomId}/status`, { key: a1.data.key });
+  assert.equal(boardDefault.status, 200, JSON.stringify(boardDefault.data));
+  const b1 = boardDefault.data.assistants.find((a) => a.id === a1.data.assistant.id);
+  assert.equal(b1.status, 'idle');
+  assert.equal(b1.current_task, '');
+  assert.equal(b1.quota_remaining, null);
+  ok('현황판 기본값: 상태 대기·맡은 일 없음·한도 미입력');
+
+  const ownerStatus = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', token: ownerToken,
+    body: { assistantId: a1.data.assistant.id, status: 'working', current_task: '  릴스핀   점검\n배포  ', quota_remaining: 72 },
+  });
+  assert.equal(ownerStatus.status, 200, JSON.stringify(ownerStatus.data));
+  assert.equal(ownerStatus.data.assistant.status, 'working');
+  assert.equal(ownerStatus.data.assistant.current_task, '릴스핀 점검 배포');
+  assert.equal(ownerStatus.data.assistant.quota_remaining, 72);
+  assert.ok(ownerStatus.data.assistant.status_updated_at);
+  ok('방장 현황 수정: 상태·맡은 일(공백 정리)·한도');
+
+  const roomBoard = await call(`/api/rooms/${roomId}`, { key: a1.data.key });
+  const b1info = roomBoard.data.assistants.find((a) => a.id === a1.data.assistant.id);
+  assert.equal(b1info.status, 'working');
+  assert.equal(b1info.quota_remaining, 72);
+  const listBoard = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.equal(listBoard.data.assistants.find((a) => a.id === a1.data.assistant.id).current_task, '릴스핀 점검 배포');
+  const msgsBoard = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
+  assert.equal(msgsBoard.data.assistants.find((a) => a.id === a1.data.assistant.id).status, 'working');
+  ok('현황이 참가자·방 정보·메시지 응답에 반영');
+
+  const partialStatus = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, status: 'exhausted' },
+  });
+  assert.equal(partialStatus.status, 200);
+  assert.equal(partialStatus.data.assistant.status, 'exhausted');
+  assert.equal(partialStatus.data.assistant.current_task, '릴스핀 점검 배포');
+  assert.equal(partialStatus.data.assistant.quota_remaining, 72);
+  ok('부분 수정: 상태만 바꾸면 맡은 일·한도 유지');
+
+  const clearBoard = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, quota_remaining: null, current_task: '' },
+  });
+  assert.equal(clearBoard.status, 200);
+  assert.equal(clearBoard.data.assistant.quota_remaining, null);
+  assert.equal(clearBoard.data.assistant.current_task, '');
+  ok('한도 비우기(null)·맡은 일 비우기');
+
+  const selfStatus = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', key: a1.data.key, body: { status: 'working', current_task: '스스로 보고', quota_remaining: '35' },
+  });
+  assert.equal(selfStatus.status, 200, JSON.stringify(selfStatus.data));
+  assert.equal(selfStatus.data.assistant.name, '오돌');
+  assert.equal(selfStatus.data.assistant.status, 'working');
+  assert.equal(selfStatus.data.assistant.quota_remaining, 35);
+  ok('비서가 자기 열쇠로 자기 현황 수정');
+
+  const selfRoom = await call(`/api/rooms/${roomId}`, { key: a1.data.key });
+  assert.ok(selfRoom.data.assistants.find((a) => a.id === a1.data.assistant.id).last_seen);
+  ok('비서가 현황을 바꾸면 최근 활동 시간도 갱신');
+
+  const selfOther = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', key: a1.data.key, body: { assistantId: a2.data.assistant.id, status: 'idle' },
+  });
+  assert.equal(selfOther.status, 403);
+  ok('비서가 다른 비서 현황은 못 바꿈(403)');
+
+  const noAuthStatus = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', body: { assistantId: a1.data.assistant.id, status: 'idle' } });
+  assert.equal(noAuthStatus.status, 401);
+  const guestStatus = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: invite, body: { assistantId: a1.data.assistant.id, status: 'idle' } });
+  assert.equal(guestStatus.status, 401);
+  const guestGetStatus = await call(`/api/rooms/${roomId}/status`, { token: invite });
+  assert.equal(guestGetStatus.status, 200);
+  ok('무인증·게스트 401, 게스트는 현황 읽기 가능');
+
+  const badStatus = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, status: 'sleeping' } });
+  assert.equal(badStatus.status, 400);
+  assert.equal(badStatus.data.error, 'invalid_status');
+  const badQuotaHigh = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, quota_remaining: 101 } });
+  assert.equal(badQuotaHigh.status, 400);
+  const badQuotaLow = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, quota_remaining: -1 } });
+  assert.equal(badQuotaLow.status, 400);
+  const badQuotaText = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, quota_remaining: 'abc' } });
+  assert.equal(badQuotaText.status, 400);
+  const badQuotaFloat = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, quota_remaining: 12.5 } });
+  assert.equal(badQuotaFloat.status, 400);
+  ok('잘못된 상태 400, 한도 범위 밖·숫자 아님·소수 400');
+
+  const longTask = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, current_task: '가'.repeat(200) } });
+  assert.equal(longTask.status, 200);
+  assert.equal(longTask.data.assistant.current_task.length, 120);
+  ok('맡은 일 120자 제한');
+
+  const emptyUpdate = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id } });
+  assert.equal(emptyUpdate.status, 400);
+  assert.equal(emptyUpdate.data.error, 'empty_update');
+  const noAssistant = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { status: 'idle' } });
+  assert.equal(noAssistant.status, 400);
+  const unknownAssistant = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: '00000000-0000-4000-8000-000000000000', status: 'idle' } });
+  assert.equal(unknownAssistant.status, 404);
+  ok('빈 수정 400, 비서 아이디 없음 400, 없는 비서 404');
+
   // 비서용 GET (헤더)
   const botGet = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
   assert.equal(botGet.status, 200, JSON.stringify(botGet.data));

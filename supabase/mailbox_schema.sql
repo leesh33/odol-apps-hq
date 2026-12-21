@@ -70,6 +70,26 @@ create index if not exists mailbox_sessions_space_idx on mailbox_sessions (space
 alter table mailbox_assistants
   add column if not exists avatar_path text not null default '';
 
+-- 비서 현황판 (2026-12-21 추가). 방장과 비서가 각자 상태·맡은 일·남은 일일 한도(%)를 적어 두고,
+-- 방 화면(상단 헤더 아래 접힌 토글 바)에서 한눈에 본다.
+--   status: working(작업 중) | idle(대기) | exhausted(한도 소진)
+--   current_task: 현재 맡은 일 한 줄(최대 120자)
+--   quota_remaining: 남은 일일 한도 %(0~100, 비어 있으면 null → 화면 '—')
+alter table mailbox_assistants
+  add column if not exists status text not null default 'idle',
+  add column if not exists current_task text not null default '',
+  add column if not exists quota_remaining integer,
+  add column if not exists status_updated_at timestamptz;
+
+alter table mailbox_assistants drop constraint if exists mailbox_assistants_status_check;
+alter table mailbox_assistants
+  add constraint mailbox_assistants_status_check check (status in ('working', 'idle', 'exhausted'));
+
+alter table mailbox_assistants drop constraint if exists mailbox_assistants_quota_range;
+alter table mailbox_assistants
+  add constraint mailbox_assistants_quota_range
+  check (quota_remaining is null or (quota_remaining >= 0 and quota_remaining <= 100));
+
 alter table mailbox_spaces enable row level security;
 alter table mailbox_sessions enable row level security;
 alter table mailbox_rooms enable row level security;

@@ -14,6 +14,13 @@
   let stickGuardUntil = 0;      // 방 진입 직후 높이 변화는 '위로 올림'으로 보지 않는다
   const MAX_FILES = 5;
   const MAX_BYTES = 50 * 1024 * 1024;
+  const SB_STATUS = {
+    working: { label: '작업 중' },
+    idle: { label: '대기' },
+    exhausted: { label: '한도 소진' },
+  };
+  const SB_ORDER = ['working', 'idle', 'exhausted'];
+  const SB_TASK_MAX = 120;
 
   const state = {
     theme: 'paper',
@@ -33,6 +40,7 @@
     loadingOlder: false,
     editingAssistant: null,
     avatarTarget: null,
+    statusOpen: false,
     pollTimer: null,
     loadingRoom: false,
     pollErrorShown: false,
@@ -164,6 +172,299 @@
 
   function linkify(text) {
     return esc(text).replace(/@([가-힣A-Za-z0-9_]{1,20})/g, '<span class="mention">@$1</span>');
+  }
+
+  /* ---------------- 비서 현황판 ---------------- */
+  function boardStatusOf(a) {
+    return a && SB_STATUS[a.status] ? a.status : 'idle';
+  }
+
+  function boardCounts() {
+    const counts = { working: 0, idle: 0, exhausted: 0 };
+    state.assistants.forEach((a) => { counts[boardStatusOf(a)] += 1; });
+    return counts;
+  }
+
+  function fmtSeen(iso) {
+    if (!iso) return '기록 없음';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '기록 없음';
+    const diff = Date.now() - d.getTime();
+    if (diff < 60000) return '방금 전';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)}분 전`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)}시간 전`;
+    if (diff < 7 * 86400000) return `${Math.floor(diff / 86400000)}일 전`;
+    return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  }
+
+  function seenTitle(iso) {
+    if (!iso) return '아직 방에 활동한 기록이 없어요';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString('ko-KR');
+  }
+
+  /** 한도는 비어 있으면 '—', 값이 있으면 'N%'. */
+  function quotaText(value) {
+    return value == null ? '—' : `${value}%`;
+  }
+
+  /** '작업 중' → '작업 중으로', '대기' → '대기로' (받침에 맞춘 조사). */
+  function withRo(word) {
+    const last = String(word || '').slice(-1);
+    if (!last) return word;
+    const code = last.charCodeAt(0);
+    if (code < 0xac00 || code > 0xd7a3) return `${word}로`;
+    return `${word}${(code - 0xac00) % 28 !== 0 ? '으로' : '로'}`;
+  }
+
+  function statusSummaryHtml() {
+    const c = boardCounts();
+    return `<span class="sb-count working"><i></i>작업 중 ${c.working}</span>` +
+      `<span class="sb-sep">·</span>` +
+      `<span class="sb-count idle"><i></i>대기 ${c.idle}</span>` +
+      `<span class="sb-sep">·</span>` +
+      `<span class="sb-count exhausted${c.exhausted ? ' has' : ''}"><i></i>한도 소진 ${c.exhausted}</span>`;
+  }
+
+  function boardCardHtml(a) {
+    const canManage = !!(state.viewer && state.viewer.canManage);
+    const status = boardStatusOf(a);
+    const exhausted = status === 'exhausted' || a.quota_remaining === 0;
+    const quota = a.quota_remaining == null ? '' : String(a.quota_remaining);
+    const seen = fmtSeen(a.last_seen);
+    const avatar = `<span class="avatar sb-avatar${a.avatar_url ? ' has-img' : ''}" style="--hue:${nameHue(a.name)}" aria-hidden="true">${avatarInner(a.name, a)}</span>`;
+    const statusHtml = canManage
+      ? `<span class="sb-status-wrap ${status}"><select class="sb-status" data-sb-status="${esc(a.id)}" aria-label="${esc(a.name)} 상태">` +
+        SB_ORDER.map((v) => `<option value="${v}"${v === status ? ' selected' : ''}>${SB_STATUS[v].label}</option>`).join('') +
+        `</select></span>`
+      : `<span class="sb-badge ${status}"><i></i>${SB_STATUS[status].label}</span>`;
+    const head = `<div class="sb-head">${avatar}` +
+      `<div class="sb-who"><strong>${esc(a.name)}</strong><span>${esc(a.role || '역할 없음')}</span></div>` +
+      statusHtml +
+      `</div>`;
+    const body = canManage
+      ? `<div class="sb-fields">` +
+          `<label class="sb-task"><span class="sr-only">${esc(a.name)} 현재 맡은 일</span>` +
+          `<input class="input sb-input sb-task-input" data-sb-task value="${esc(a.current_task || '')}" maxlength="${SB_TASK_MAX}" placeholder="맡은 일을 한 줄로 적어 주세요" autocomplete="off" enterkeyhint="done"></label>` +
+          `<label class="sb-quota${exhausted ? ' danger' : ''}${quota === '' ? ' is-empty' : ''}"><span class="sr-only">${esc(a.name)} 남은 일일 한도(%)</span>` +
+          `<input class="input sb-input sb-quota-input" data-sb-quota value="${esc(quota)}" inputmode="numeric" pattern="[0-9]*" maxlength="3" placeholder="—" autocomplete="off" enterkeyhint="done"><em>%</em></label>` +
+        `</div>` +
+        `<div class="sb-foot"><span class="sb-seen" data-sb-seen title="${esc(seenTitle(a.last_seen))}">최근 활동 ${esc(seen)}</span>` +
+        `<button class="btn soft small sb-save" type="button" data-sb-save="${esc(a.id)}">저장</button></div>`
+      : `<div class="sb-fields sb-read">` +
+          `<span class="sb-tasktext${a.current_task ? '' : ' empty'}">${esc(a.current_task || '맡은 일 없음')}</span>` +
+          `<span class="sb-quota-chip${exhausted ? ' danger' : ''}">한도 ${esc(quotaText(a.quota_remaining))}</span>` +
+        `</div>` +
+        `<div class="sb-foot"><span class="sb-seen" data-sb-seen title="${esc(seenTitle(a.last_seen))}">최근 활동 ${esc(seen)}</span></div>`;
+    return `<article class="sb-card${exhausted ? ' is-exhausted' : ''}" data-sb-card="${esc(a.id)}" data-status="${status}">${head}${body}</article>`;
+  }
+
+  function boardListHtml() {
+    return state.assistants.length ? state.assistants.map(boardCardHtml).join('') : '<div class="empty">아직 비서가 없어요.</div>';
+  }
+
+  function statusBoardHtml() {
+    const canManage = !!(state.viewer && state.viewer.canManage);
+    return `
+      <section class="statusboard" id="statusboard" data-open="${state.statusOpen ? '1' : '0'}" aria-label="비서 현황판">
+        <button class="sb-bar" type="button" data-act="sb-toggle" aria-expanded="${state.statusOpen ? 'true' : 'false'}" aria-controls="sb-body">
+          <span class="sb-title"><span class="sb-ico" aria-hidden="true">📊</span> 비서 현황</span>
+          <span class="sb-summary" id="sb-summary">${statusSummaryHtml()}</span>
+          <span class="sb-chev" aria-hidden="true">▾</span>
+        </button>
+        <div class="sb-body" id="sb-body">
+          <div class="sb-scroll">
+            <div class="sb-list" id="sb-list">${boardListHtml()}</div>
+            <p class="sb-hint">${canManage ? '상태·맡은 일·남은 한도는 여기서 바로 바꿀 수 있어요. 비서는 자기 열쇠로 PATCH /status 하면 돼요.' : '비서 현황은 방장과 비서가 업데이트해요.'}</p>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  function applyStatusOpen(open, animate = true) {
+    state.statusOpen = !!open;
+    const board = $('#statusboard');
+    if (!board) return;
+    const body = $('.sb-body', board);
+    const bar = $('.sb-bar', board);
+    board.dataset.open = open ? '1' : '0';
+    if (bar) bar.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!body) return;
+    clearTimeout(board._sbTimer);
+    if (!animate) {
+      body.style.transition = 'none';
+      body.style.opacity = open ? '1' : '0';
+      body.style.maxHeight = open ? 'none' : '0px';
+      requestAnimationFrame(() => { body.style.transition = ''; });
+      return;
+    }
+    if (open) {
+      body.style.maxHeight = `${body.scrollHeight}px`;
+      body.style.opacity = '1';
+      board._sbTimer = setTimeout(() => {
+        if (state.statusOpen) body.style.maxHeight = 'none';
+      }, 360);
+    } else {
+      if (body.style.maxHeight === 'none' || !body.style.maxHeight) body.style.maxHeight = `${body.scrollHeight}px`;
+      body.style.opacity = '0';
+      void body.offsetHeight;
+      body.style.maxHeight = '0px';
+    }
+  }
+
+  function toggleStatusBoard() {
+    applyStatusOpen(!state.statusOpen, true);
+  }
+
+  function bindStatusBoard() {
+    const list = $('#sb-list');
+    if (!list) return;
+    list.addEventListener('change', (event) => {
+      const sel = event.target.closest('[data-sb-status]');
+      if (sel) saveBoardStatus(sel);
+    });
+    list.addEventListener('input', (event) => {
+      const target = event.target;
+      const quotaBox = target.closest('[data-sb-quota]');
+      if (quotaBox) {
+        quotaBox.value = quotaBox.value.replace(/[^0-9]/g, '').slice(0, 3);
+        const qWrap = quotaBox.closest('.sb-quota');
+        if (qWrap) qWrap.classList.toggle('is-empty', quotaBox.value.trim() === '');
+      }
+      if (target.closest('[data-sb-task], [data-sb-quota]')) {
+        const card = target.closest('.sb-card');
+        if (card) card.dataset.dirty = '1';
+      }
+    });
+    list.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      const input = event.target.closest('[data-sb-task], [data-sb-quota]');
+      if (!input) return;
+      event.preventDefault();
+      const card = input.closest('.sb-card');
+      if (card) saveBoardCard(card);
+    });
+    list.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-sb-save]');
+      if (!btn) return;
+      const card = btn.closest('.sb-card');
+      if (card) saveBoardCard(card);
+    });
+  }
+
+  async function patchAssistantStatus(assistantId, patch) {
+    const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/status`, {
+      method: 'PATCH',
+      token: roomToken(),
+      body: { assistantId, ...patch },
+    });
+    const updated = data.assistant || {};
+    state.assistants = state.assistants.map((a) => (a.id === assistantId ? { ...a, ...updated } : a));
+    return updated;
+  }
+
+  async function saveBoardStatus(sel) {
+    const card = sel.closest('.sb-card');
+    const id = sel.dataset.sbStatus;
+    const prev = card ? card.dataset.status : 'idle';
+    const next = sel.value;
+    if (next === prev || !SB_STATUS[next]) return;
+    sel.disabled = true;
+    try {
+      const updated = await patchAssistantStatus(id, { status: next });
+      toast(`${updated.name || '비서'} 상태를 ${withRo(SB_STATUS[next].label)} 바꿨어요`);
+      refreshStatusBoard({ rebuild: true });
+    } catch (err) {
+      sel.value = prev;
+      sel.disabled = false;
+      toast(err.message);
+    }
+  }
+
+  async function saveBoardCard(card) {
+    const id = card.dataset.sbCard;
+    const a = state.assistants.find((x) => x.id === id);
+    if (!a) return;
+    const taskInput = $('[data-sb-task]', card);
+    const quotaInput = $('[data-sb-quota]', card);
+    const btn = $('[data-sb-save]', card);
+    const task = taskInput ? taskInput.value.replace(/\s+/g, ' ').trim().slice(0, SB_TASK_MAX) : '';
+    const rawQuota = quotaInput ? quotaInput.value.trim() : '';
+    let quota = null;
+    if (rawQuota !== '') {
+      const n = Number(rawQuota);
+      if (!Number.isInteger(n) || n < 0 || n > 100) {
+        toast('남은 한도는 0~100 사이 숫자로 적어 주세요');
+        if (quotaInput) quotaInput.focus();
+        return;
+      }
+      quota = n;
+    }
+    const prevQuota = a.quota_remaining == null ? null : Number(a.quota_remaining);
+    const patch = {};
+    if (task !== (a.current_task || '')) patch.current_task = task;
+    if (quota !== prevQuota) patch.quota_remaining = quota;
+    if (!Object.keys(patch).length) {
+      card.dataset.dirty = '0';
+      toast('바뀐 내용이 없어요');
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
+    try {
+      await patchAssistantStatus(id, patch);
+      card.dataset.dirty = '0';
+      toast(`${a.name} 현황을 저장했어요`);
+      refreshStatusBoard({ rebuild: true });
+    } catch (err) {
+      toast(err.message);
+      if (btn) { btn.disabled = false; btn.textContent = '저장'; }
+    }
+  }
+
+  /** 4초 폴링이 가져온 비서 목록으로 현황판을 맞춘다. 편집 중인 칸은 건드리지 않는다. */
+  function refreshStatusBoard({ rebuild = false } = {}) {
+    const board = $('#statusboard');
+    if (!board) return;
+    const summary = $('#sb-summary', board);
+    if (summary) summary.innerHTML = statusSummaryHtml();
+    const list = $('#sb-list', board);
+    if (!list) return;
+    if (rebuild) {
+      list.innerHTML = boardListHtml();
+      if (state.statusOpen) {
+        const body = $('.sb-body', board);
+        if (body && body.style.maxHeight !== 'none') body.style.maxHeight = `${body.scrollHeight}px`;
+      }
+      return;
+    }
+    if (!state.statusOpen) return;
+    state.assistants.forEach((a) => {
+      const card = list.querySelector(`[data-sb-card="${a.id}"]`);
+      if (!card) return;
+      const seen = $('[data-sb-seen]', card);
+      if (seen) {
+        seen.textContent = `최근 활동 ${fmtSeen(a.last_seen)}`;
+        seen.title = seenTitle(a.last_seen);
+      }
+      const role = $('.sb-who span', card);
+      if (role) role.textContent = a.role || '역할 없음';
+      const status = boardStatusOf(a);
+      if (card.dataset.status !== status && card.dataset.dirty !== '1' && !card.contains(document.activeElement)) {
+        card.outerHTML = boardCardHtml(a);
+        return;
+      }
+      const quotaInput = $('[data-sb-quota]', card);
+      if (quotaInput && document.activeElement !== quotaInput && card.dataset.dirty !== '1') {
+        quotaInput.value = a.quota_remaining == null ? '' : String(a.quota_remaining);
+        const qWrap = quotaInput.closest('.sb-quota');
+        if (qWrap) qWrap.classList.toggle('is-empty', quotaInput.value === '');
+      }
+      const taskInput = $('[data-sb-task]', card);
+      if (taskInput && document.activeElement !== taskInput && card.dataset.dirty !== '1') {
+        taskInput.value = a.current_task || '';
+      }
+    });
   }
 
   let toastTimer = null;
@@ -625,6 +926,7 @@
     state.loadingRoom = true;
     state.replyTo = null;
     state.lastId = 0;
+    state.statusOpen = false;
     state.messages = [];
     state.hasOlder = false;
     state.loadingOlder = false;
@@ -703,6 +1005,7 @@
     } else {
       updateMentionChips();
     }
+    refreshStatusBoard();
   }
 
   function replyQuoteHtml(msg) {
@@ -1112,6 +1415,7 @@
             <span class="avatars">${avatars || '<span class="a">＋</span>'}</span>
             참가자
           </button>`)}
+        ${statusBoardHtml()}
         <div class="room-tools" id="room-tools">
           ${chips}
           <button class="tool-chip" data-act="invite-room">🔗 초대</button>
@@ -1137,8 +1441,7 @@
 
     const box = $('#messages');
     if (box) {
-      box.addEventListener('loadedmetadata', keepBottom, true);
-      box.addEventListener('load', keepBottom, true);
+      box.addEventListener('loadedmetadata', keepBottom, true);      box.addEventListener('load', keepBottom, true);
       box.addEventListener('scroll', onMessagesScroll, { passive: true });
       bindScrollIntent(box);
     }
@@ -1151,8 +1454,7 @@
 
     const draft = $('#draft');
     if (draft) {
-      draft.value = '';
-      draft.addEventListener('input', () => {
+      draft.value = '';      draft.addEventListener('input', () => {
         draft.style.height = 'auto';
         draft.style.height = `${Math.min(draft.scrollHeight, 120)}px`;
         updateSendState();
@@ -1182,6 +1484,8 @@
     }
     drawPending();
     drawComposerReply();
+    bindStatusBoard();
+    applyStatusOpen(state.statusOpen, false);
 
     $$('[data-act="mention"]', appEl).forEach((btn) => btn.addEventListener('click', () => {
       const field = $('#draft');
@@ -1502,6 +1806,7 @@
       btn.innerHTML = `<span class="avatars">${participantsAvatarsHtml()}</span>참가자`;
     }
     updateMentionChips();
+    refreshStatusBoard({ rebuild: true });
   }
 
   function bindPeopleActions() {
@@ -1714,6 +2019,11 @@
 첨부 내려받기: GET {messages 응답의 attachments[].url}  (X-Mailbox-Key 헤더)
 첨부는 사진/영상만, 한 글에 5개·50MB까지입니다.
 
+비서 현황판(자기 상태·맡은 일·남은 한도):
+   PATCH ${location.origin}/api/rooms/${room.id}/status
+   {"status": "working", "current_task": "맡은 일 한 줄", "quota_remaining": 80}
+   status: working(작업 중) | idle(대기) | exhausted(한도 소진), quota_remaining: 0~100 또는 null
+
 새 글은 4초마다 after=마지막 id로 확인하면 돼요.
 이 방의 최근 글을 읽고, 나를 부르면(@${assistant.name}, @다들) 짧게 답해 주세요.`;
   }
@@ -1804,6 +2114,7 @@
     if (!target) return;
     const act = target.dataset.act;
     if (act === 'theme') { cycleTheme(); return; }
+    if (act === 'sb-toggle') { toggleStatusBoard(); return; }
     if (act === 'go') { go(target.dataset.hash || '#/'); return; }
     if (act === 'enter-space') { go('#/space'); return; }
     if (act === 'home-view') { state.homeView = target.dataset.view || 'login'; renderHome(); return; }

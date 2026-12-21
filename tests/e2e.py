@@ -160,6 +160,80 @@ def main():
         page.click('[data-act="close-sheet"]')
         check("비서 2명 등록", page.locator(".avatars .a").count() == 2)
 
+        # ---- 비서 현황판 (접힘 기본 → 펼침 → 상태·맡은 일·한도 수정 → 접기) ----
+        check("현황판 토글 바 표시", page.locator(".statusboard .sb-bar").is_visible())
+        sb_default = page.evaluate("""() => {
+          const b = document.querySelector('.statusboard');
+          const body = b.querySelector('.sb-body');
+          return { open: b.dataset.open, h: Math.round(body.getBoundingClientRect().height),
+                   summary: b.querySelector('.sb-summary').innerText.replace(/\\s+/g, ' ').trim(),
+                   cards: b.querySelectorAll('.sb-card').length };
+        }""")
+        check("기본 상태 접힘(본문 높이 0)", sb_default["open"] == "0" and sb_default["h"] == 0, f'{sb_default["open"]} / {sb_default["h"]}px')
+        check("접힌 요약: 작업 중 0 · 대기 2 · 한도 소진 0", "작업 중 0" in sb_default["summary"] and "대기 2" in sb_default["summary"] and "한도 소진 0" in sb_default["summary"], sb_default["summary"])
+        shot(page, args.out, "06a-status-collapsed.png")
+
+        page.click(".statusboard .sb-bar")
+        page.wait_for_function("() => document.querySelector('.statusboard').dataset.open === '1'", timeout=3000)
+        time.sleep(0.45)
+        sb_open = page.evaluate("""() => {
+          const b = document.querySelector('.statusboard');
+          const body = b.querySelector('.sb-body');
+          const cards = Array.from(b.querySelectorAll('.sb-card'));
+          const doc = document.documentElement;
+          return { open: b.dataset.open, h: Math.round(body.getBoundingClientRect().height),
+                   cards: cards.length, names: cards.map(c => c.querySelector('.sb-who strong').innerText.trim()),
+                   selects: b.querySelectorAll('.sb-status').length, tasks: b.querySelectorAll('[data-sb-task]').length,
+                   quotas: b.querySelectorAll('[data-sb-quota]').length, seen: b.querySelectorAll('[data-sb-seen]').length,
+                   role: cards[0] ? cards[0].querySelector('.sb-who span').innerText.trim() : '',
+                   avatar: cards[0] ? !!cards[0].querySelector('.sb-avatar') : false,
+                   overflow: cards.filter(c => c.getBoundingClientRect().right > doc.clientWidth + 1).length,
+                   scrollW: doc.scrollWidth, clientW: doc.clientWidth };
+        }""")
+        check("누르면 부드럽게 펼쳐짐", sb_open["open"] == "1" and sb_open["h"] > 60, f'{sb_open["h"]}px')
+        check("비서 2명 카드(아바타·이름·역할)", sb_open["cards"] == 2 and sb_open["names"] == ["오돌", "오돌2"] and sb_open["avatar"] and sb_open["role"] == "일정·배포 담당", f'{sb_open["names"]} / {sb_open["role"]}')
+        check("카드마다 상태·맡은 일·한도·최근 활동", sb_open["selects"] == 2 and sb_open["tasks"] == 2 and sb_open["quotas"] == 2 and sb_open["seen"] == 2)
+        check("펼침 상태 가로 넘침 없음", sb_open["overflow"] == 0 and sb_open["scrollW"] <= sb_open["clientW"] + 1, f'{sb_open["scrollW"]}/{sb_open["clientW"]} 넘침 {sb_open["overflow"]}')
+        shot(page, args.out, "06b-status-expanded.png")
+
+        first_card = page.locator(".sb-card").nth(0)
+        first_card.locator(".sb-status").select_option("exhausted")
+        page.wait_for_function("() => document.querySelector('.sb-card').classList.contains('is-exhausted')", timeout=8000)
+        time.sleep(0.3)
+        sb_status = page.evaluate("""() => {
+          const b = document.querySelector('.statusboard');
+          const c = b.querySelector('.sb-card');
+          return { summary: b.querySelector('.sb-summary').innerText.replace(/\\s+/g, ' ').trim(),
+                   exhausted: c.classList.contains('is-exhausted'),
+                   quotaDanger: c.querySelector('.sb-quota').classList.contains('danger') };
+        }""")
+        check("상태 '한도 소진' 선택 시 요약·강조 반영", "한도 소진 1" in sb_status["summary"] and sb_status["exhausted"] and sb_status["quotaDanger"], sb_status["summary"])
+        st, st_info = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        check("상태 변경이 DB에 저장", [a for a in st_info.get("assistants", []) if a["name"] == "오돌"][0]["status"] == "exhausted")
+
+        first_card.locator("[data-sb-task]").fill("금요일 배포 점검")
+        first_card.locator("[data-sb-quota]").fill("35")
+        first_card.locator("[data-sb-save]").click()
+        page.wait_for_function("() => (document.querySelector('#toast').textContent || '').includes('현황을 저장했어요')", timeout=8000)
+        time.sleep(0.3)
+        st, st_info2 = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        a1_now = [a for a in st_info2.get("assistants", []) if a["name"] == "오돌"][0]
+        check("맡은 일·남은 한도 저장", a1_now["current_task"] == "금요일 배포 점검" and a1_now["quota_remaining"] == 35, f'{a1_now["current_task"]} / {a1_now["quota_remaining"]}')
+        check("저장 후 카드에 값 유지", first_card.locator("[data-sb-task]").input_value() == "금요일 배포 점검" and first_card.locator("[data-sb-quota]").input_value() == "35")
+        shot(page, args.out, "06c-status-saved.png")
+
+        first_card.locator("[data-sb-quota]").fill("150")
+        first_card.locator("[data-sb-save]").click()
+        page.wait_for_function("() => (document.querySelector('#toast').textContent || '').includes('0~100')", timeout=5000)
+        st, st_info3 = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        check("한도 100 초과는 저장하지 않고 안내", [a for a in st_info3.get("assistants", []) if a["name"] == "오돌"][0]["quota_remaining"] == 35)
+
+        page.click(".statusboard .sb-bar")
+        time.sleep(0.45)
+        sb_closed = page.evaluate("() => ({ open: document.querySelector('.statusboard').dataset.open, h: Math.round(document.querySelector('.statusboard .sb-body').getBoundingClientRect().height) })")
+        check("다시 누르면 접힘", sb_closed["open"] == "0" and sb_closed["h"] == 0, f'{sb_closed["open"]} / {sb_closed["h"]}px')
+        shot(page, args.out, "06d-status-collapsed-again.png")
+
         # 사람 글
         page.fill("#draft", "오돌아, 이번 주 금요일 배포 점검 부탁해. @오돌")
         page.click("#send")
@@ -445,6 +519,13 @@ def main():
         page.reload(wait_until="networkidle")
         page.wait_for_selector(".msg", timeout=12000)
         check("새로고침 후 대화 유지(영속 저장)", page.locator(".msg").count() >= 4, f'{page.locator(".msg").count()}개')
+        sb_reload = page.evaluate("""() => {
+          const b = document.querySelector('.statusboard');
+          const body = b ? b.querySelector('.sb-body') : null;
+          return { exists: !!b, open: b ? b.dataset.open : '', h: body ? Math.round(body.getBoundingClientRect().height) : -1,
+                   summary: b ? b.querySelector('.sb-summary').innerText.replace(/\\s+/g, ' ').trim() : '' };
+        }""")
+        check("새로고침 후 현황판 기본 접힘·저장값 유지", sb_reload["exists"] and sb_reload["open"] == "0" and sb_reload["h"] == 0 and "한도 소진 1" in sb_reload["summary"], f'{sb_reload["open"]} / {sb_reload["summary"]}')
         shot(page, args.out, "11-reload-persisted.png")
 
         check("콘솔 오류 없음", len(errors) == 0, f"{len(errors)}건: {errors[:2]}")

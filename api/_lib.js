@@ -27,6 +27,10 @@ const MEDIA_FILE_RE = /^[a-z0-9-]{8,64}\.(jpg|jpeg|png|webp|gif|heic|heif|mp4|mo
 // 비서 프로필 사진 — 방 폴더 아래 avatars/ 에만 두고, PNG·JPG·WebP 만 받는다.
 const AVATAR_MAX_BYTES = Number(process.env.HQ_AVATAR_MAX_BYTES || 4194304); // 4MB (Vercel 본문 한도 4.5MB 이내)
 const AVATAR_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+
+// 비서 현황판 — 상태(작업 중·대기·한도 소진)와 맡은 일·남은 일일 한도(%)
+const ASSISTANT_STATUSES = ['working', 'idle', 'exhausted'];
+const ASSISTANT_TASK_MAX = 120;
 // avatars/<비서 id>-<버전>.png — 사진을 바꾸면 파일 이름이 바뀌어 브라우저 캐시가 남지 않는다.
 const AVATAR_FILE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-[a-z0-9]{6,12})?\.(?:png|jpg|webp)$/i;
 
@@ -189,6 +193,7 @@ function avatarFileName(assistantId, type) {
 function publicAssistant(roomId, row) {
   if (!row) return null;
   const path = safeAvatarPath(row.avatar_path);
+  const status = ASSISTANT_STATUSES.includes(row.status) ? row.status : 'idle';
   return {
     id: row.id,
     name: row.name,
@@ -196,6 +201,10 @@ function publicAssistant(roomId, row) {
     key_hint: row.key_hint,
     last_seen: row.last_seen,
     avatar_url: path ? `/api/rooms/${roomId}/media?a=${encodeURIComponent(path)}` : null,
+    status,
+    current_task: row.current_task || '',
+    quota_remaining: row.quota_remaining == null ? null : Number(row.quota_remaining),
+    status_updated_at: row.status_updated_at || null,
   };
 }
 
@@ -342,7 +351,7 @@ async function getSpace(spaceId) {
 }
 
 async function listAssistants(roomId) {
-  return (await db(`mailbox_assistants?room_id=eq.${roomId}&select=id,name,role,key_hint,created_at,last_seen,avatar_path&order=created_at.asc`)) || [];
+  return (await db(`mailbox_assistants?room_id=eq.${roomId}&select=id,name,role,key_hint,created_at,last_seen,avatar_path,status,current_task,quota_remaining,status_updated_at&order=created_at.asc`)) || [];
 }
 
 /**
@@ -454,6 +463,8 @@ async function attachReplyPreviews(rows) {
 module.exports = {
   ApiError,
   db,
+  ASSISTANT_STATUSES,
+  ASSISTANT_TASK_MAX,
   SB_BUCKET,
   MEDIA_MAX_BYTES,
   MEDIA_MAX_FILES,
