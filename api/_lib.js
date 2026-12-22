@@ -31,6 +31,8 @@ const AVATAR_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'w
 // 비서 현황판 — 상태(작업 중·대기·한도 소진)와 맡은 일·남은 일일 한도(%)
 const ASSISTANT_STATUSES = ['working', 'idle', 'exhausted'];
 const ASSISTANT_TASK_MAX = 120;
+// 확인 주기 — 자유 입력 짧은 문자열(예: '5분', '10초'), 비어 있으면 null(미확인)
+const ASSISTANT_INTERVAL_MAX = 30;
 // avatars/<비서 id>-<버전>.png — 사진을 바꾸면 파일 이름이 바뀌어 브라우저 캐시가 남지 않는다.
 const AVATAR_FILE_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-[a-z0-9]{6,12})?\.(?:png|jpg|webp)$/i;
 
@@ -205,7 +207,16 @@ function publicAssistant(roomId, row) {
     current_task: row.current_task || '',
     quota_remaining: row.quota_remaining == null ? null : Number(row.quota_remaining),
     status_updated_at: row.status_updated_at || null,
+    check_interval: parseCheckInterval(row.check_interval),
   };
+}
+
+/** 확인 주기 — 한 줄로 다듬어 최대 30자. 비어 있으면 null(미확인). */
+function parseCheckInterval(value) {
+  if (value == null) return null;
+  const text = String(value).replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  return text.slice(0, ASSISTANT_INTERVAL_MAX);
 }
 
 function newMediaFile(type) {
@@ -351,7 +362,7 @@ async function getSpace(spaceId) {
 }
 
 async function listAssistants(roomId) {
-  return (await db(`mailbox_assistants?room_id=eq.${roomId}&select=id,name,role,key_hint,created_at,last_seen,avatar_path,status,current_task,quota_remaining,status_updated_at&order=created_at.asc`)) || [];
+  return (await db(`mailbox_assistants?room_id=eq.${roomId}&select=id,name,role,key_hint,created_at,last_seen,avatar_path,status,current_task,quota_remaining,status_updated_at,check_interval&order=created_at.asc`)) || [];
 }
 
 /**
@@ -465,6 +476,8 @@ module.exports = {
   db,
   ASSISTANT_STATUSES,
   ASSISTANT_TASK_MAX,
+  ASSISTANT_INTERVAL_MAX,
+  parseCheckInterval,
   SB_BUCKET,
   MEDIA_MAX_BYTES,
   MEDIA_MAX_FILES,

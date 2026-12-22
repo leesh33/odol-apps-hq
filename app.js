@@ -268,8 +268,11 @@
         SB_ORDER.map((v) => `<option value="${v}"${v === status ? ' selected' : ''}>${SB_STATUS[v].label}</option>`).join('') +
         `</select></span>`
       : `<span class="sb-badge ${status}"><i></i>${SB_STATUS[status].label}</span>`;
+    const interval = a.check_interval || '';
+    const intervalChip = `<span class="sb-interval${interval ? '' : ' none'}" data-sb-interval title="확인 주기 ${esc(interval || '미확인')}">⏱ ${esc(interval || '미확인')}</span>`;
     const head = `<div class="sb-head">${avatar}` +
       `<div class="sb-who"><strong>${esc(a.name)}</strong><span>${esc(a.role || '역할 없음')}</span></div>` +
+      intervalChip +
       statusHtml +
       `</div>`;
     const body = canManage
@@ -305,7 +308,7 @@
         <div class="sb-body" id="sb-body" data-collapsed="${state.statusOpen ? '0' : '1'}">
           <div class="sb-scroll">
             <div class="sb-list" id="sb-list">${boardListHtml()}</div>
-            <p class="sb-hint">${canManage ? '상태·맡은 일·남은 한도는 여기서 바로 바꿀 수 있어요. 비서는 자기 열쇠로 PATCH /status 하면 돼요.' : '비서 현황은 방장과 비서가 업데이트해요.'}</p>
+            <p class="sb-hint">${canManage ? '상태·맡은 일·남은 한도는 여기서, 확인 주기는 참가자 관리에서 바꿀 수 있어요. 비서는 자기 열쇠로 PATCH /status 하면 돼요.' : '비서 현황은 방장과 비서가 업데이트해요.'}</p>
           </div>
         </div>
       </section>`;
@@ -486,6 +489,13 @@
       }
       const role = $('.sb-who span', card);
       if (role) role.textContent = a.role || '역할 없음';
+      const intervalEl = $('[data-sb-interval]', card);
+      if (intervalEl) {
+        const interval = a.check_interval || '';
+        intervalEl.textContent = `⏱ ${interval || '미확인'}`;
+        intervalEl.title = `확인 주기 ${interval || '미확인'}`;
+        intervalEl.classList.toggle('none', !interval);
+      }
       const status = boardStatusOf(a);
       if (card.dataset.status !== status && card.dataset.dirty !== '1' && !card.contains(document.activeElement)) {
         card.outerHTML = boardCardHtml(a);
@@ -1745,7 +1755,7 @@
         <h2>참가자 관리</h2>
         <button class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button>
       </div>
-      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.<br>역할과 프로필 사진도 언제든 고칠 수 있어요.' : '이 방에 있는 비서들이에요.'}</p>
+      <p class="lead">${canManage ? '비서를 추가하고 열쇠를 건네면, 비서가 이 방의 글을 직접 읽고 답해요.<br>역할·확인 주기와 프로필 사진도 언제든 고칠 수 있어요.' : '이 방에 있는 비서들이에요.'}</p>
       <div id="people">${peopleHtml()}</div>
       ${canManage ? '<input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>' : ''}
       ${canManage ? `
@@ -1759,6 +1769,10 @@
           <div class="field">
             <label for="a-role">역할·메모 (선택)</label>
             <input class="input" id="a-role" name="role" maxlength="80" placeholder="예: 앱 배포·일정 담당">
+          </div>
+          <div class="field">
+            <label for="a-interval">확인 주기 (선택)</label>
+            <input class="input" id="a-interval" name="check_interval" maxlength="30" placeholder="예: 5분">
           </div>
           <div id="assistant-error"></div>
           <div class="actions"><button class="btn block" type="submit">비서 추가하고 열쇠 받기</button></div>
@@ -1787,7 +1801,7 @@
         const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants`, {
           method: 'POST',
           token: state.session.token,
-          body: { name: fd.get('name'), role: fd.get('role') },
+          body: { name: fd.get('name'), role: fd.get('role'), check_interval: fd.get('check_interval') },
         });
         state.assistants.push(data.assistant);
         drawParticipantsFromState();
@@ -1807,19 +1821,30 @@
       const editing = canManage && state.editingAssistant === a.id;
       const avatarChip = `<span class="avatar${a.avatar_url ? ' has-img' : ''}" style="--hue:${nameHue(a.name)}">${avatarInner(a.name, a)}</span>`;
       const avatarBtn = `<button class="avatar avatar-btn${a.avatar_url ? ' has-img' : ''}" type="button" data-act="avatar-pick" data-id="${esc(a.id)}" style="--hue:${nameHue(a.name)}" title="${esc(a.name)} 프로필 사진 바꾸기" aria-label="${esc(a.name)} 프로필 사진 바꾸기">${avatarInner(a.name, a)}<i class="avatar-cam" aria-hidden="true">📷</i></button>`;
+      const interval = a.check_interval || '';
+      const intervalInner = `<span aria-hidden="true">⏱</span>${esc(interval || '미확인')}`;
+      const intervalChip = canManage
+        ? `<button class="interval-chip${interval ? '' : ' none'}" type="button" data-act="edit-interval" data-id="${esc(a.id)}" title="확인 주기 수정: ${esc(interval || '미확인')}" aria-label="${esc(a.name)} 확인 주기 ${esc(interval || '미확인')} — 수정">${intervalInner}<i aria-hidden="true">✎</i></button>`
+        : `<span class="interval-chip${interval ? '' : ' none'}">${intervalInner}</span>`;
       return `
       <div class="person${canManage ? ' manageable' : ''}">
         <div class="person-main">
           ${canManage ? avatarBtn : avatarChip}
           <div class="person-body">
-            <strong>${esc(a.name)}</strong>
+            <div class="person-head">
+              <strong>${esc(a.name)}</strong>
+              ${intervalChip}
+            </div>
             <span class="person-role">${esc(a.role || '역할 메모 없음')}</span>
             <span class="person-key">열쇠 ${esc(a.key_hint || '')}</span>
           </div>
         </div>
         ${canManage ? (editing ? `
         <form class="role-form" data-id="${esc(a.id)}" autocomplete="off">
-          <input class="input" name="role" maxlength="80" value="${esc(a.role || '')}" placeholder="예: 전체 서포터" aria-label="${esc(a.name)} 역할" required>
+          <label class="role-field"><span>역할</span>
+            <input class="input" name="role" maxlength="80" value="${esc(a.role || '')}" placeholder="예: 전체 서포터" aria-label="${esc(a.name)} 역할" required></label>
+          <label class="role-field"><span>확인 주기</span>
+            <input class="input" name="check_interval" maxlength="30" value="${esc(interval)}" placeholder="예: 5분 (비우면 미확인)" aria-label="${esc(a.name)} 확인 주기" autocomplete="off" enterkeyhint="done"></label>
           <div id="role-error"></div>
           <div class="role-form-actions">
             <button class="btn small" type="submit">저장</button>
@@ -1828,7 +1853,7 @@
         </form>` : `
         <div class="person-actions">
           <button class="btn soft small" data-act="avatar-pick" data-id="${esc(a.id)}">${a.avatar_url ? '사진 변경' : '사진 넣기'}</button>
-          <button class="btn soft small" data-act="edit-role" data-id="${esc(a.id)}">역할 수정</button>
+          <button class="btn soft small" data-act="edit-role" data-id="${esc(a.id)}">역할·주기 수정</button>
           <button class="btn soft small" data-act="reissue" data-id="${esc(a.id)}">열쇠 재발급</button>
           ${a.avatar_url ? `<button class="btn soft small" data-act="avatar-remove" data-id="${esc(a.id)}">사진 빼기</button>` : ''}
         </div>`) : ''}
@@ -1856,7 +1881,12 @@
     $$('[data-act="edit-role"]', sheetEl).forEach((btn) => {
       if (btn.dataset.bound === '1') return;
       btn.dataset.bound = '1';
-      btn.addEventListener('click', () => openRoleEditor(btn.dataset.id));
+      btn.addEventListener('click', () => openRoleEditor(btn.dataset.id, 'role'));
+    });
+    $$('[data-act="edit-interval"]', sheetEl).forEach((btn) => {
+      if (btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => openRoleEditor(btn.dataset.id, 'check_interval'));
     });
     $$('[data-act="avatar-pick"]', sheetEl).forEach((btn) => {
       if (btn.dataset.bound === '1') return;
@@ -1887,12 +1917,13 @@
   }
 
   const ROLE_MAX = 80;
+  const INTERVAL_MAX = 30;
 
-  function openRoleEditor(assistantId) {
+  function openRoleEditor(assistantId, fieldName = 'role') {
     state.editingAssistant = assistantId;
     drawParticipantsFromState();
     const form = $('.role-form', sheetEl);
-    const input = form ? $('input[name="role"]', form) : null;
+    const input = form ? $(`input[name="${fieldName}"]`, form) : null;
     if (input) {
       input.focus();
       const end = input.value.length;
@@ -1907,9 +1938,12 @@
     const assistant = state.assistants.find((a) => a.id === id);
     if (!assistant) return;
     const input = $('input[name="role"]', form);
+    const intervalInput = $('input[name="check_interval"]', form);
     const errorBox = $('#role-error', form);
     const btn = $('button[type="submit"]', form);
     const role = input ? input.value.replace(/\s+/g, ' ').trim() : '';
+    const intervalRaw = intervalInput ? intervalInput.value.replace(/\s+/g, ' ').trim().slice(0, INTERVAL_MAX) : '';
+    const checkInterval = intervalRaw || null;
 
     if (!role) {
       if (errorBox) errorBox.innerHTML = '<div class="error-box">역할을 한 글자 이상 적어 주세요.</div>';
@@ -1920,7 +1954,10 @@
       if (errorBox) errorBox.innerHTML = `<div class="error-box">역할은 ${ROLE_MAX}자까지 적을 수 있어요.</div>`;
       return;
     }
-    if (role === (assistant.role || '')) {
+    const roleChanged = role !== (assistant.role || '');
+    const prevInterval = assistant.check_interval || null;
+    const intervalChanged = checkInterval !== prevInterval;
+    if (!roleChanged && !intervalChanged) {
       state.editingAssistant = null;
       drawParticipantsFromState();
       toast('바뀐 내용이 없어요');
@@ -1931,18 +1968,31 @@
     btn.disabled = true;
     btn.textContent = '저장 중…';
     if (input) input.readOnly = true;
+    if (intervalInput) intervalInput.readOnly = true;
     try {
+      const payload = { assistantId: id };
+      if (roleChanged) payload.role = role;
+      if (intervalChanged) payload.check_interval = checkInterval;
       const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants`, {
         method: 'PATCH',
         token: state.session.token,
-        body: { assistantId: id, role },
+        body: payload,
       });
-      state.assistants = state.assistants.map((a) => (a.id === id ? { ...a, ...(data.assistant || {}), role } : a));
+      const saved = data.assistant || {};
+      state.assistants = state.assistants.map((a) => (a.id === id ? {
+        ...a,
+        ...saved,
+        role: saved.role != null ? saved.role : (roleChanged ? role : a.role),
+        check_interval: saved.check_interval !== undefined ? saved.check_interval : checkInterval,
+      } : a));
       state.editingAssistant = null;
       drawParticipantsFromState();
-      toast(`${assistant.name} 역할을 바꿨어요`);
+      if (roleChanged && intervalChanged) toast(`${assistant.name} 역할·확인 주기를 바꿨어요`);
+      else if (roleChanged) toast(`${assistant.name} 역할을 바꿨어요`);
+      else toast(`${assistant.name} 확인 주기를 바꿨어요`);
     } catch (err) {
       if (input) input.readOnly = false;
+      if (intervalInput) intervalInput.readOnly = false;
       btn.disabled = false;
       btn.textContent = '저장';
       if (errorBox) errorBox.innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
@@ -2022,7 +2072,7 @@
       const data = await api(`/api/rooms/${encodeURIComponent(state.room.id)}/participants`, {
         method: 'POST',
         token: state.session.token,
-        body: { name: assistant.name, role: assistant.role },
+        body: { name: assistant.name, role: assistant.role, check_interval: assistant.check_interval || null },
       });
       state.assistants = state.assistants.map((a) => (a.id === assistantId ? data.assistant : a));
       drawParticipantsFromState();
@@ -2057,10 +2107,11 @@
 첨부 내려받기: GET {messages 응답의 attachments[].url}  (X-Mailbox-Key 헤더)
 첨부는 사진/영상만, 한 글에 5개·50MB까지입니다.
 
-비서 현황판(자기 상태·맡은 일·남은 한도):
+비서 현황판(자기 상태·맡은 일·남은 한도·확인 주기):
    PATCH ${location.origin}/api/rooms/${room.id}/status
-   {"status": "working", "current_task": "맡은 일 한 줄", "quota_remaining": 80}
+   {"status": "working", "current_task": "맡은 일 한 줄", "quota_remaining": 80, "check_interval": "5분"}
    status: working(작업 중) | idle(대기) | exhausted(한도 소진), quota_remaining: 0~100 또는 null
+   check_interval: 짧은 자유 입력(최대 30자, 예: 5분·10초·15분), 비우면 미확인
 
 새 글은 4초마다 after=마지막 id로 확인하면 돼요.
 이 방의 최근 글을 읽고, 나를 부르면(@${assistant.name}, @다들) 짧게 답해 주세요.`;

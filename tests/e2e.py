@@ -187,12 +187,15 @@ def main():
                    quotas: b.querySelectorAll('[data-sb-quota]').length, seen: b.querySelectorAll('[data-sb-seen]').length,
                    role: cards[0] ? cards[0].querySelector('.sb-who span').innerText.trim() : '',
                    avatar: cards[0] ? !!cards[0].querySelector('.sb-avatar') : false,
+                   intervals: b.querySelectorAll('[data-sb-interval]').length,
+                   intervalText: cards[0] && cards[0].querySelector('[data-sb-interval]') ? cards[0].querySelector('[data-sb-interval]').innerText.replace(/\s+/g, ' ').trim() : '',
                    overflow: cards.filter(c => c.getBoundingClientRect().right > doc.clientWidth + 1).length,
                    scrollW: doc.scrollWidth, clientW: doc.clientWidth };
         }""")
         check("누르면 부드럽게 펼쳐짐", sb_open["open"] == "1" and sb_open["h"] > 60, f'{sb_open["h"]}px')
         check("비서 2명 카드(아바타·이름·역할)", sb_open["cards"] == 2 and sb_open["names"] == ["오돌", "오돌2"] and sb_open["avatar"] and sb_open["role"] == "일정·배포 담당", f'{sb_open["names"]} / {sb_open["role"]}')
         check("카드마다 상태·맡은 일·한도·최근 활동", sb_open["selects"] == 2 and sb_open["tasks"] == 2 and sb_open["quotas"] == 2 and sb_open["seen"] == 2)
+        check("카드마다 확인 주기 표시(미확인)", sb_open["intervals"] == 2 and "미확인" in sb_open["intervalText"], sb_open["intervalText"])
         check("펼침 상태 가로 넘침 없음", sb_open["overflow"] == 0 and sb_open["scrollW"] <= sb_open["clientW"] + 1, f'{sb_open["scrollW"]}/{sb_open["clientW"]} 넘침 {sb_open["overflow"]}')
         shot(page, args.out, "06b-status-expanded.png")
 
@@ -347,6 +350,8 @@ def main():
         page.wait_for_selector(".person")
         time.sleep(1.0)
         check("참가자 시트에 비서 2명", page.locator(".person").count() == 2)
+        chips = page.eval_on_selector_all(".person .interval-chip", "els => els.map(e => e.innerText.replace(/\\s+/g, ' ').trim())")
+        check("참가자마다 확인 주기 배지(기본 미확인)", len(chips) == 2 and all("미확인" in c for c in chips), str(chips))
         shot(page, args.out, "07-participants.png")
 
         # ---- 비서 역할 수정 (방장) ----
@@ -409,6 +414,24 @@ def main():
         st, info_cancel = api(args.base, f"/api/rooms/{room_id}", key=key1)
         cancel_role = [a for a in info_cancel.get("assistants", []) if a["name"] == "오돌2"][0]["role"]
         check("취소 후 DB 역할 그대로", cancel_role == "앱 피드백 담당", cancel_role)
+
+        # ---- 확인 주기 수정 (방장) ----
+        page.locator(".person").nth(0).locator('[data-act="edit-interval"]').click()
+        page.wait_for_selector(".role-form", timeout=5000)
+        check("확인 주기 배지 클릭 → 주기 입력칸에 초점", page.evaluate("() => !!document.activeElement && document.activeElement.name === 'check_interval'"))
+        check("수정 폼에 확인 주기 입력칸(빈 값)", page.input_value(".role-form input[name=check_interval]") == "")
+        shot(page, args.out, "07e-interval-edit.png")
+        page.fill(".role-form input[name=check_interval]", "5분")
+        page.click(".role-form button[type=submit]")
+        page.wait_for_selector(".role-form", state="detached", timeout=10000)
+        time.sleep(0.6)
+        chip0 = page.locator(".person").nth(0).locator(".interval-chip").inner_text().replace("\n", " ").strip()
+        check("저장 즉시 참가자 행에 확인 주기 배지(5분)", "5분" in chip0, chip0)
+        check("저장 완료 안내(토스트)", "확인 주기를 바꿨어요" in (page.locator("#toast").text_content() or ""))
+        st, info_interval = api(args.base, f"/api/rooms/{room_id}", key=key1)
+        saved_interval = [a for a in info_interval.get("assistants", []) if a["name"] == "오돌"][0].get("check_interval")
+        check("DB에 저장된 확인 주기", saved_interval == "5분", str(saved_interval))
+        shot(page, args.out, "07f-interval-saved.png")
 
         # ---- 비서 프로필 사진 (방장) ----
         avatar_photo = os.path.abspath(os.path.join(fixture_dir, "photo.png"))
@@ -522,10 +545,13 @@ def main():
         sb_reload = page.evaluate("""() => {
           const b = document.querySelector('.statusboard');
           const body = b ? b.querySelector('.sb-body') : null;
+          const chip = b ? b.querySelector('[data-sb-interval]') : null;
           return { exists: !!b, open: b ? b.dataset.open : '', h: body ? Math.round(body.getBoundingClientRect().height) : -1,
-                   summary: b ? b.querySelector('.sb-summary').innerText.replace(/\\s+/g, ' ').trim() : '' };
+                   summary: b ? b.querySelector('.sb-summary').innerText.replace(/\\s+/g, ' ').trim() : '',
+                   interval: chip ? chip.innerText.replace(/\\s+/g, ' ').trim() : '' };
         }""")
         check("새로고침 후 현황판 기본 접힘·저장값 유지", sb_reload["exists"] and sb_reload["open"] == "0" and sb_reload["h"] == 0 and "한도 소진 1" in sb_reload["summary"], f'{sb_reload["open"]} / {sb_reload["summary"]}')
+        check("새로고침 후 현황판 확인 주기 유지", "5분" in sb_reload["interval"], sb_reload["interval"])
         shot(page, args.out, "11-reload-persisted.png")
 
         check("콘솔 오류 없음", len(errors) == 0, f"{len(errors)}건: {errors[:2]}")

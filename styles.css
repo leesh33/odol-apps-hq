@@ -557,6 +557,24 @@ html[data-theme="night"] .person .avatar { background: hsl(var(--hue, 168) 24% 2
 .role-form { display: flex; flex-direction: column; gap: 8px; }
 .role-form .input { font-size: 14px; }
 .role-form .error-box { margin-top: 0; }
+.role-field { display: flex; flex-direction: column; gap: 4px; }
+.role-field > span { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+
+/* 참가자 관리 — 확인 주기 배지 (2026-12-23) */
+.person-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.person-head strong { display: inline-block; font-size: 14px; }
+.person-body .interval-chip {
+  display: inline-flex; align-items: center; gap: 3px; flex: none;
+  font-size: 11px; font-weight: 700; line-height: 1.35; white-space: nowrap;
+  color: var(--ink-soft); background: var(--accent-soft);
+  border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.person-body .interval-chip > span { display: inline; font-size: 10.5px; color: inherit; line-height: 1; }
+.person-body .interval-chip.none { color: var(--muted); font-weight: 600; background: transparent; border-style: dashed; }
+.person-body button.interval-chip { cursor: pointer; font-family: inherit; }
+.person-body button.interval-chip i { font-style: normal; opacity: .55; font-size: 10px; margin-left: 1px; }
+.person.manageable .person-body .interval-chip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
 
 /* ---------- 비서 프로필 사진 (2026-12-16) ---------- */
 .avatar.has-img, .a.has-img { overflow: hidden; background: color-mix(in srgb, var(--ink) 8%, var(--paper)); }
@@ -663,6 +681,13 @@ html[data-theme="night"] .sb-avatar { background: hsl(var(--hue, 168) 24% 22%); 
   font-size: 11px; color: var(--muted); line-height: 1.35;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.sb-interval {
+  flex: none; display: inline-flex; align-items: center; gap: 2px;
+  font-size: 10.5px; font-weight: 700; line-height: 1.4; white-space: nowrap;
+  padding: 3px 7px; border-radius: 999px; max-width: 92px; overflow: hidden; text-overflow: ellipsis;
+  background: var(--paper-2); color: var(--ink-soft); border: 1px solid var(--line);
+}
+.sb-interval.none { color: var(--muted); font-weight: 600; border-style: dashed; }
 
 .sb-status-wrap { position: relative; flex: none; display: inline-flex; align-items: center; }
 .sb-status-wrap::after {

@@ -90,6 +90,11 @@ alter table mailbox_assistants
   add constraint mailbox_assistants_quota_range
   check (quota_remaining is null or (quota_remaining >= 0 and quota_remaining <= 100));
 
+-- 비서 확인 주기 (2026-12-23 추가). 예: '5분', '10초', '15분'. 아직 확인되지 않았으면 null(화면 '미확인').
+-- 자유 입력 짧은 문자열이며, API에서 앞뒤 공백 정리·최대 30자로 다듬는다.
+alter table mailbox_assistants
+  add column if not exists check_interval text;
+
 alter table mailbox_spaces enable row level security;
 alter table mailbox_sessions enable row level security;
 alter table mailbox_rooms enable row level security;

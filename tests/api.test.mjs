@@ -189,7 +189,8 @@ try {
   assert.equal(b1.status, 'idle');
   assert.equal(b1.current_task, '');
   assert.equal(b1.quota_remaining, null);
-  ok('현황판 기본값: 상태 대기·맡은 일 없음·한도 미입력');
+  assert.equal(b1.check_interval, null);
+  ok('현황판 기본값: 상태 대기·맡은 일 없음·한도 미입력·확인 주기 null');
 
   const ownerStatus = await call(`/api/rooms/${roomId}/status`, {
     method: 'PATCH', token: ownerToken,
@@ -273,6 +274,97 @@ try {
   assert.equal(longTask.status, 200);
   assert.equal(longTask.data.assistant.current_task.length, 120);
   ok('맡은 일 120자 제한');
+
+  // ---- 확인 주기 check_interval (2026-12-23) ----
+  const intervalDefault = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.equal(intervalDefault.data.assistants.find((a) => a.id === a1.data.assistant.id).check_interval, null);
+  ok('확인 주기 기본값 null(미확인)');
+
+  const intervalViaParticipants = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken,
+    body: { assistantId: a1.data.assistant.id, check_interval: '  5분  ' },
+  });
+  assert.equal(intervalViaParticipants.status, 200, JSON.stringify(intervalViaParticipants.data));
+  assert.equal(intervalViaParticipants.data.assistant.check_interval, '5분');
+  assert.equal(intervalViaParticipants.data.assistant.role, '일정·배포 담당');
+  ok('참가자 PATCH: 확인 주기만 수정(역할 유지)');
+
+  const listInterval1 = await call(`/api/rooms/${roomId}/participants`, { token: ownerToken });
+  assert.equal(listInterval1.data.assistants.find((a) => a.id === a1.data.assistant.id).check_interval, '5분');
+  const roomInterval = await call(`/api/rooms/${roomId}`, { key: a1.data.key });
+  assert.equal(roomInterval.data.assistants.find((a) => a.id === a1.data.assistant.id).check_interval, '5분');
+  const msgsInterval = await call(`/api/rooms/${roomId}/messages`, { key: a1.data.key });
+  assert.equal(msgsInterval.data.assistants.find((a) => a.id === a1.data.assistant.id).check_interval, '5분');
+  const statusInterval = await call(`/api/rooms/${roomId}/status`, { token: invite });
+  assert.equal(statusInterval.data.assistants.find((a) => a.id === a1.data.assistant.id).check_interval, '5분');
+  ok('확인 주기가 참가자·방 정보·메시지·현황 응답에 반영');
+
+  const bothInterval = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, role: '일정·배포 담당', check_interval: '  15분 ' },
+  });
+  assert.equal(bothInterval.data.assistant.role, '일정·배포 담당');
+  assert.equal(bothInterval.data.assistant.check_interval, '15분');
+  ok('참가자 PATCH: 역할과 확인 주기 함께 저장');
+
+  const longInterval = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, check_interval: '가'.repeat(50) },
+  });
+  assert.equal(longInterval.status, 200);
+  assert.equal(longInterval.data.assistant.check_interval.length, 30);
+  ok('확인 주기 30자 제한');
+
+  const selfInterval = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', key: a1.data.key, body: { check_interval: '10초' },
+  });
+  assert.equal(selfInterval.status, 200, JSON.stringify(selfInterval.data));
+  assert.equal(selfInterval.data.assistant.check_interval, '10초');
+  ok('비서가 자기 열쇠로 확인 주기 수정');
+
+  const selfIntervalOther = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', key: a1.data.key, body: { assistantId: a2.data.assistant.id, check_interval: '1분' },
+  });
+  assert.equal(selfIntervalOther.status, 403);
+  ok('비서는 다른 비서 확인 주기 수정 403');
+
+  const adminIntervalStatus = await call(`/api/rooms/${roomId}/status`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a2.data.assistant.id, check_interval: '15분' },
+  });
+  assert.equal(adminIntervalStatus.status, 200);
+  assert.equal(adminIntervalStatus.data.assistant.check_interval, '15분');
+  ok('방장이 현황 API로 확인 주기 수정');
+
+  const clearInterval = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id, check_interval: '' },
+  });
+  assert.equal(clearInterval.status, 200);
+  assert.equal(clearInterval.data.assistant.check_interval, null);
+  ok('빈 확인 주기는 null(미확인)로 비우기');
+
+  const intervalPatchNoAuth = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', body: { assistantId: a1.data.assistant.id, check_interval: '5분' },
+  });
+  assert.equal(intervalPatchNoAuth.status, 401);
+  const intervalPatchEmpty = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id },
+  });
+  assert.equal(intervalPatchEmpty.status, 400);
+  const intervalPatchGuest = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: invite, body: { assistantId: a1.data.assistant.id, check_interval: '5분' },
+  });
+  assert.equal(intervalPatchGuest.status, 401);
+  ok('확인 주기 수정 무인증·게스트 401, 바꿀 값 없음 400');
+
+  const addInterval = await call(`/api/rooms/${roomId}/participants`, {
+    method: 'POST', token: ownerToken, body: { name: '키링', role: '마케팅', check_interval: '10초' },
+  });
+  assert.equal(addInterval.status, 201, JSON.stringify(addInterval.data));
+  assert.equal(addInterval.data.assistant.check_interval, '10초');
+  ok('비서 추가 시 확인 주기 함께 저장', addInterval.data.assistant.check_interval);
+  const delInterval = await call(`/api/rooms/${roomId}/participants?assistantId=${addInterval.data.assistant.id}`, { method: 'DELETE', token: ownerToken });
+  assert.equal(delInterval.status, 200);
+  await call(`/api/rooms/${roomId}/participants`, {
+    method: 'PATCH', token: ownerToken, body: { assistantId: a2.data.assistant.id, check_interval: null },
+  });
 
   const emptyUpdate = await call(`/api/rooms/${roomId}/status`, { method: 'PATCH', token: ownerToken, body: { assistantId: a1.data.assistant.id } });
   assert.equal(emptyUpdate.status, 400);

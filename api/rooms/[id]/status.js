@@ -12,6 +12,7 @@ const {
   resolveHuman,
   resolveAssistant,
   publicAssistant,
+  parseCheckInterval,
   ASSISTANT_STATUSES,
   ASSISTANT_TASK_MAX,
 } = require('../../_lib');
@@ -19,8 +20,8 @@ const {
 /**
  * 비서 현황판 — 비서별 상태(작업 중·대기·한도 소진) · 현재 맡은 일 · 남은 일일 한도(%) · 최근 활동.
  *   GET   /api/rooms/{roomId}/status            방을 볼 수 있으면 누구나(방장 세션·초대 링크·비서 열쇠)
- *   PATCH /api/rooms/{roomId}/status            방장(세션): { assistantId, status?, current_task?, quota_remaining? }
- *                                                비서(열쇠): 자기 것만 { status?, current_task?, quota_remaining? }
+ *   PATCH /api/rooms/{roomId}/status            방장(세션): { assistantId, status?, current_task?, quota_remaining?, check_interval? }
+ *                                                비서(열쇠): 자기 것만 { status?, current_task?, quota_remaining?, check_interval? }
  *   PUT 도 PATCH 와 같게 받는다.
  */
 
@@ -110,6 +111,7 @@ module.exports = withApi(async (req, res) => {
   if (has(body, 'status')) patch.status = parseStatus(body.status);
   if (has(body, 'current_task')) patch.current_task = parseTask(body.current_task);
   if (has(body, 'quota_remaining')) patch.quota_remaining = parseQuota(body.quota_remaining);
+  if (has(body, 'check_interval')) patch.check_interval = parseCheckInterval(body.check_interval);
   if (!Object.keys(patch).length) throw new ApiError(400, 'empty_update', '바꿀 현황 값이 없습니다.');
 
   const now = new Date().toISOString();
