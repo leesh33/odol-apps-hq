@@ -46,6 +46,35 @@
     pollErrorShown: false,
   };
 
+  /* ---------------- 방 화면 높이·스크롤 잠금 ---------------- */
+  // iOS는 키보드가 열리면 layout viewport(100dvh)는 그대로 두고 visualViewport만 줄어든다.
+  // 그 높이를 --vvh로 넘겨 방 화면과 입력창이 보이는 영역에 딱 맞게 한다.
+  function setViewportHeight() {
+    const vv = window.visualViewport;
+    const h = vv ? vv.height : window.innerHeight;
+    if (!h) return;
+    document.documentElement.style.setProperty('--vvh', `${h}px`);
+  }
+
+  function lockRoomViewport(active) {
+    document.documentElement.classList.toggle('room-mode', !!active);
+    document.body.classList.toggle('room-mode', !!active);
+    if (active) {
+      setViewportHeight();
+      window.scrollTo(0, 0);
+    } else {
+      document.documentElement.style.removeProperty('--vvh');
+    }
+  }
+
+  function onViewportChange() {
+    setViewportHeight();
+    if (!document.body.classList.contains('room-mode')) return;
+    // 포커스·키보드 때문에 문서가 밀려 있으면 제자리로 돌린다.
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+    if (stick && state.room) scrollToBottom();
+  }
+
   /* ---------------- 공통 유틸 ---------------- */
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -273,7 +302,7 @@
           <span class="sb-summary" id="sb-summary">${statusSummaryHtml()}</span>
           <span class="sb-chev" aria-hidden="true">▾</span>
         </button>
-        <div class="sb-body" id="sb-body">
+        <div class="sb-body" id="sb-body" data-collapsed="${state.statusOpen ? '0' : '1'}">
           <div class="sb-scroll">
             <div class="sb-list" id="sb-list">${boardListHtml()}</div>
             <p class="sb-hint">${canManage ? '상태·맡은 일·남은 한도는 여기서 바로 바꿀 수 있어요. 비서는 자기 열쇠로 PATCH /status 하면 돼요.' : '비서 현황은 방장과 비서가 업데이트해요.'}</p>
@@ -292,7 +321,9 @@
     if (bar) bar.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (!body) return;
     clearTimeout(board._sbTimer);
+    clearTimeout(board._sbHideTimer);
     if (!animate) {
+      body.dataset.collapsed = open ? '0' : '1';
       body.style.transition = 'none';
       body.style.opacity = open ? '1' : '0';
       body.style.maxHeight = open ? 'none' : '0px';
@@ -300,6 +331,8 @@
       return;
     }
     if (open) {
+      body.dataset.collapsed = '0';
+      void body.offsetHeight; // display:none에서 막 꺼낸 경우에도 시작 높이(0)를 먼저 잡는다
       body.style.maxHeight = `${body.scrollHeight}px`;
       body.style.opacity = '1';
       board._sbTimer = setTimeout(() => {
@@ -310,6 +343,10 @@
       body.style.opacity = '0';
       void body.offsetHeight;
       body.style.maxHeight = '0px';
+      // 접힘 애니메이션이 끝난 뒤 레이아웃에서 아예 빼 둔다(숨은 카드 목록이 문서 스크롤 높이를 늘리지 않게).
+      board._sbHideTimer = setTimeout(() => {
+        if (!state.statusOpen) body.dataset.collapsed = '1';
+      }, 320);
     }
   }
 
@@ -613,6 +650,7 @@
   async function render() {
     const route = parseRoute();
     stopPolling();
+    lockRoomViewport(route.name === 'room');
     if (route.name === 'home') return renderHome();
     if (route.name === 'space') return renderSpace();
     if (route.name === 'join') return renderJoin(route);
@@ -2135,6 +2173,12 @@
   });
 
   window.addEventListener('hashchange', render);
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('orientationchange', onViewportChange);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', onViewportChange);
+    window.visualViewport.addEventListener('scroll', onViewportChange);
+  }
 
   // 사진을 못 불러오면(열쇠 만료·파일 삭제 등) 이름 첫 글자 배지로 돌아간다.
   document.addEventListener('error', (event) => {

@@ -314,7 +314,18 @@ html[data-theme="night"] .error-box { color: #ff9c8c; }
 }
 
 /* ---------- 방(대화) ---------- */
-.room-screen { display: flex; flex-direction: column; height: 100dvh; }
+/* 방 화면에서는 문서 전체를 잠그고 방 안 메시지 목록만 스크롤한다. */
+html.room-mode, body.room-mode { overflow: hidden; overscroll-behavior: none; }
+body.room-mode { position: fixed; inset: 0; width: 100%; height: 100%; }
+body.room-mode .app { min-height: 0; height: 100%; }
+.room-screen {
+  display: flex; flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  height: var(--vvh, 100dvh); /* visualViewport 높이(키보드 포함)를 JS가 넣어 준다 */
+  max-height: 100%;
+  overflow: hidden;
+}
 .participants-btn {
   display: flex; align-items: center; gap: 6px; flex: none;
   border: 1px solid var(--line); background: var(--paper); border-radius: 11px;
@@ -340,7 +351,8 @@ html[data-theme="night"] .error-box { color: #ff9c8c; }
 .tool-chip.bot { color: var(--bot); border-color: color-mix(in srgb, var(--bot) 40%, var(--line)); }
 
 .messages {
-  flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding: 14px 14px 8px; display: flex; flex-direction: column; gap: 12px;
   overflow-anchor: none;
 }
@@ -469,7 +481,7 @@ html[data-theme="night"] .msg.bot .avatar { background: hsl(var(--hue, 168) 24% 
 .msg.me .msg-actions { justify-content: flex-end; }
 
 .composer {
-  position: sticky; bottom: 0; z-index: 15;
+  position: relative; z-index: 15; flex: none;
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--line);
@@ -615,10 +627,13 @@ html[data-theme="night"] .person .avatar { background: hsl(var(--hue, 168) 24% 2
 
 .sb-body {
   overflow: hidden; max-height: 0; opacity: 0;
+  contain: layout paint; /* 접힌 동안 남은 카드 높이가 문서 스크롤 높이로 새지 않게 */
   transition: max-height .3s cubic-bezier(.2, .7, .2, 1), opacity .22s ease;
 }
+.sb-body[data-collapsed="1"] { display: none; }
 .sb-scroll {
-  max-height: min(46dvh, 420px); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  max-height: min(46dvh, 420px, max(110px, calc(var(--vvh, 100dvh) - 340px))); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 8px;
   padding: 4px 10px 10px; border-top: 1px dashed var(--line);
 }
