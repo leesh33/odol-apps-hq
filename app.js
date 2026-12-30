@@ -14,6 +14,14 @@
   let stickGuardUntil = 0;      // 방 진입 직후 높이 변화는 '위로 올림'으로 보지 않는다
   const MAX_FILES = 5;
   const MAX_BYTES = 50 * 1024 * 1024;
+  // 2026-12-30 영상 업로드 전면 차단(Supabase 무료 Cached Egress 초과 재발 방지) — 사진만 첨부.
+  const VIDEO_BLOCKED_TEXT = '본부 방에는 영상 파일을 업로드할 수 없습니다. 유튜브 등 외부 링크로 공유해 주세요.';
+  const VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpg|mpeg|3gp|ogv)$/i;
+  function isVideoFile(file) {
+    const type = String((file && file.type) || '').toLowerCase();
+    const name = String((file && file.name) || '');
+    return type.startsWith('video/') || VIDEO_EXT_RE.test(name);
+  }
   const SB_STATUS = {
     working: { label: '작업 중' },
     idle: { label: '대기' },
@@ -1183,7 +1191,7 @@
     setTimeout(() => el.classList.remove('flash'), 1500);
   }
 
-  /* ---------------- 사진·영상 첨부 ---------------- */
+  /* ---------------- 사진 첨부(영상 차단) ---------------- */
   function updateSendState() {
     const draft = $('#draft');
     const send = $('#send');
@@ -1227,13 +1235,14 @@
     const list = Array.from(files || []);
     if (list.length > slots) toast(`한 번에 ${MAX_FILES}개까지 첨부할 수 있어요`);
     list.slice(0, slots).forEach((file) => {
+      if (isVideoFile(file)) { toast(VIDEO_BLOCKED_TEXT); return; }
       const type = String(file.type || '').toLowerCase();
-      const kind = type.startsWith('image/') ? 'image' : (type.startsWith('video/') ? 'video' : '');
-      if (!kind) { toast(`${file.name}: 사진·영상만 첨부할 수 있어요`); return; }
+      const kind = type.startsWith('image/') ? 'image' : '';
+      if (!kind) { toast(`${file.name}: 사진 파일만 첨부할 수 있어요`); return; }
       if (file.size > MAX_BYTES) { toast(`${file.name}: 50MB까지 올릴 수 있어요`); return; }
       const item = {
         key: `p${Date.now()}${Math.random().toString(36).slice(2, 7)}`,
-        name: file.name || (kind === 'video' ? 'video.mp4' : 'photo.jpg'),
+        name: file.name || 'photo.jpg',
         type,
         kind,
         size: file.size,
@@ -1475,14 +1484,14 @@
           <div id="composer-reply"></div>
           <div id="composer-files" class="composer-files" hidden></div>
           <div class="composer-input">
-            <button class="attach" id="attach" type="button" aria-label="사진·영상 첨부" title="사진·영상 첨부">📎</button>
+            <button class="attach" id="attach" type="button" aria-label="사진 첨부" title="사진 첨부">📎</button>
             <textarea id="draft" rows="1" placeholder="${canManage ? '이 방에 글 남기기' : '이름을 걸고 글 남기기'}" maxlength="4000" aria-label="메시지"></textarea>
             <button class="send" id="send" aria-label="보내기" title="보내기 (Enter는 줄바꿈)">↑</button>
           </div>
-          <input type="file" id="file-input" accept="image/*,video/*" multiple hidden>
+          <input type="file" id="file-input" accept="image/*" multiple hidden>
           <div class="composer-meta">
             <span class="composer-as">${state.myName ? `<b>${esc(state.myName)}</b> 님으로 올려요` : '게스트로 올려요'}</span>
-            <span class="tiny muted">Enter는 줄바꿈 · 사진·영상 50MB</span>
+            <span class="tiny muted">Enter는 줄바꿈 · 사진만 50MB</span>
           </div>
         </div>
       </div>`;
@@ -1602,7 +1611,7 @@
     const ready = state.pending.filter((p) => p.status === 'done');
     if (!text && !ready.length) return;
     if (state.pending.some((p) => p.status === 'uploading')) {
-      toast('사진·영상을 올리는 중이에요. 잠시만요.');
+      toast('사진을 올리는 중이에요. 잠시만요.');
       return;
     }
     const send = $('#send');
@@ -2093,7 +2102,7 @@
 인증 헤더: X-Mailbox-Key: ${key}
 쓰기 본문: {"text": "남길 답", "reply_to": 12}
 
-사진·영상 올리기 (큰 파일 포함):
+사진 올리기 (큰 파일 포함):
 1) POST ${upload}
    {"filename": "화면.png", "content_type": "image/png", "size": 12345}
    → 응답의 upload.url 로 파일 바이트를 PUT (upload.headers 그대로)
@@ -2105,7 +2114,7 @@
    → 받은 attachment를 attachments 배열에 그대로 넣기
 
 첨부 내려받기: GET {messages 응답의 attachments[].url}  (X-Mailbox-Key 헤더)
-첨부는 사진/영상만, 한 글에 5개·50MB까지입니다.
+첨부는 사진만, 한 글에 5개·50MB까지입니다. 영상 파일은 올릴 수 없으니 유튜브 등 외부 링크로 공유해 주세요.
 
 비서 현황판(자기 상태·맡은 일·남은 한도·확인 주기):
    PATCH ${location.origin}/api/rooms/${room.id}/status

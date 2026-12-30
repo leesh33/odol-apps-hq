@@ -310,20 +310,16 @@ def main():
         page.wait_for_selector("#lightbox", state="hidden", timeout=5000)
         check("확대 화면 닫기", True)
 
-        # ---- 영상 첨부 (인라인 재생) ----
+        # ---- 영상 첨부 차단 (2026-12-30) — 영상은 고르려 해도 거부하고 사진만 허용 ----
+        accept = page.get_attribute("#file-input", "accept")
+        check("첨부 파일 선택창은 사진만(accept=image/*)", accept == "image/*", accept or "")
         page.set_input_files("#file-input", clip)
-        page.wait_for_selector(".composer-files .chip.done", timeout=30000)
-        page.click("#send")
-        page.wait_for_selector(".att-video video", timeout=20000)
-        page.wait_for_function("() => { const v = document.querySelector('.att-video video'); return v && v.readyState >= 1 && v.duration > 0; }", timeout=25000)
-        video_meta = page.evaluate("() => { const v = document.querySelector('.att-video video'); return { duration: v.duration, w: v.videoWidth, h: v.videoHeight, controls: v.controls, playsinline: v.hasAttribute('playsinline') }; }")
-        check("영상 첨부·인라인 재생 준비", video_meta["duration"] > 0 and video_meta["controls"] and video_meta["playsinline"], f"{video_meta['duration']:.2f}s {video_meta['w']}x{video_meta['h']}")
-        page.evaluate("() => { const v = document.querySelector('.att-video video'); v.muted = true; return v.play().catch(()=>{}); }")
-        time.sleep(0.6)
-        playing = page.evaluate("() => { const v = document.querySelector('.att-video video'); return !v.paused && v.currentTime > 0; }")
-        check("영상 실제 재생", playing)
-        check("영상 저장 링크", page.locator(".att-video figcaption a[download]").count() >= 1)
-        shot(page, args.out, "14-video-attached.png")
+        page.wait_for_function("() => (document.querySelector('#toast').textContent || '').includes('본부 방에는 영상 파일을 업로드할 수 없습니다')", timeout=8000)
+        toast_text = page.locator("#toast").text_content() or ""
+        check("영상 파일 선택 시 차단 안내", "유튜브 등 외부 링크로 공유해 주세요" in toast_text, toast_text)
+        check("영상은 첨부 목록에 들어가지 않음", page.locator(".composer-files .chip").count() == 0)
+        check("영상 첨부 요소 없음", page.locator(".att-video").count() == 0)
+        shot(page, args.out, "14-video-blocked.png")
 
         # ---- 답장 (배너 → 전송 → 카드 상단 원문 → 원문으로 이동) ----
         target = page.locator(".msg").first

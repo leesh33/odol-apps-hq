@@ -14,6 +14,7 @@ const {
   attachReplyPreviews,
   mediaType,
   mediaKind,
+  rejectVideo,
   safeFilename,
   safeMediaFile,
   mediaPath,
@@ -35,14 +36,18 @@ async function normalizeAttachments(room, rawList) {
   for (const raw of rawList) {
     const value = typeof raw === 'string' ? raw : String((raw && raw.path) || '');
     const path = value.trim();
+    // 영상 첨부는 스토리지 조회 전에 전용 안내(400 video_not_allowed)로 막는다(2026-12-30).
+    rejectVideo({ type: raw && raw.type, filename: raw && raw.name });
+    rejectVideo({ filename: path });
     const file = path.startsWith(prefix) ? safeMediaFile(path.slice(prefix.length)) : '';
     if (!file) throw new ApiError(400, 'invalid_attachment', '첨부 파일 경로가 올바르지 않습니다.');
     if (picked.some((item) => item.file === file)) continue;
     const info = await storageHead(mediaPath(room.id, file));
     if (!info) throw new ApiError(400, 'missing_attachment', '첨부 파일을 찾지 못했습니다. 업로드가 끝났는지 확인해 주세요.');
+    rejectVideo({ type: info.contentType, filename: file });
     const type = mediaType(info.contentType) || mediaType(raw && raw.type);
     const kind = mediaKind(type);
-    if (!kind) throw new ApiError(400, 'unsupported_attachment', '사진과 영상 파일만 첨부할 수 있습니다.');
+    if (!kind) throw new ApiError(400, 'unsupported_attachment', '사진 파일만 첨부할 수 있습니다.');
     if (info.size > MEDIA_MAX_BYTES) throw new ApiError(400, 'too_large', '파일이 너무 큽니다.');
     picked.push({
       id: file,

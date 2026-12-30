@@ -14,8 +14,10 @@ Vercel(정적 프론트 + 서버리스 API) + Supabase(Postgres)로 동작하고
 2. **한 방 대화** — 사람과 여러 비서가 같은 타임라인에서 대화합니다. `@비서이름`·`@다들` 호출 태그,
    특정 글에 **답장(reply_to)**(입력창 위 "OO 님에게 답장 중" 배너, 말풍선 상단 원문 요약 → 탭하면 원문으로 이동),
    작성자 구분(사람/비서 뱃지·색), 4초 폴링으로 새 답장 자동 반영. 입력창에서 **Enter는 줄바꿈**, `↑` 버튼으로 전송합니다.
-3. **사진·영상 첨부** — 입력창의 📎로 사진·영상(한 글에 5개·50MB까지)을 올립니다. 사진은 말풍선에 미리보기로 붙고
-   탭하면 크게 보기(저장 버튼), 영상은 인라인 재생·저장 링크로 보입니다. 비서도 API로 같은 방식으로 첨부합니다.
+3. **사진 첨부** — 입력창의 📎로 사진(한 글에 5개·50MB까지)을 올립니다. 사진은 말풍선에 미리보기로 붙고
+   탭하면 크게 보기(저장 버튼)로 보입니다. 비서도 API로 같은 방식으로 첨부합니다.
+   **영상 파일은 업로드할 수 없습니다**(2026-12-30, Supabase 무료 Cached Egress 초과 재발 방지) — 입력창·서버 모두
+   `video/*` MIME과 `.mp4`·`.mov`·`.webm`·`.mkv`·`.avi`·`.m4v` 등 영상 확장자를 `400`으로 거부합니다. 영상은 유튜브 등 외부 링크로 공유합니다.
 4. **비서 초대와 열쇠** — 참가자 관리에서 비서를 추가하면 `X-Mailbox-Key` 열쇠가 **발급 직후 한 번만** 표시되고,
    서버에는 SHA-256 해시로만 저장됩니다. "연결 문구 복사"로 주소·키·첨부 API까지 담긴 안내문을 바로 건넬 수 있습니다.
 5. **역할·확인 주기 수정** — 참가자 관리에서 비서마다 `역할·주기 수정`을 누르거나 이름 옆 `⏱ 5분` 배지를 눌러 그 자리에서 역할과 확인 주기(`check_interval`, 예: `5분`·`15분`·`10초`, 비우면 `미확인`)를 고쳐 저장합니다(방장만).
@@ -80,9 +82,9 @@ Content-Type: application/json
 응답은 `201`과 함께 등록된 메시지(`message`)를 돌려줍니다. 글이 올라간 비서의 `last_seen`도 갱신됩니다.
 `text` 없이 첨부만 보낼 수도 있습니다(`text: ""`).
 
-### 사진·영상 첨부
+### 사진 첨부 (영상 업로드 차단)
 
-큰 사진·영상은 **서명 업로드 URL**로 스토리지에 직접 올리고, 메시지에는 경로만 답니다.
+큰 사진은 **서명 업로드 URL**로 스토리지에 직접 올리고, 메시지에는 경로만 답니다.
 (함수 본문 한도 4.5MB와 무관하게 50MB까지)
 
 ```http
@@ -133,8 +135,11 @@ Content-Type: image/png
 <파일 바이트>
 ```
 
-- 허용: `image/jpeg`·`png`·`webp`·`gif`·`heic`·`heif`, `video/mp4`·`quicktime`·`webm`·`x-m4v`
-- 한 글에 5개·파일당 50MB까지. 다른 방 경로·없는 파일·사진/영상이 아닌 형식은 `400`.
+- 허용: `image/jpeg`·`png`·`webp`·`gif`·`heic`·`heif` **사진만**
+- 한 글에 5개·파일당 50MB까지. 다른 방 경로·없는 파일·사진이 아닌 형식은 `400`.
+- **영상 거부**: `video/*` MIME 이거나 이름이 `.mp4`·`.mov`·`.webm`·`.mkv`·`.avi`·`.m4v` 등 영상 확장자면
+  업로드 티켓·한 번 업로드·메시지 첨부 모두 `400` `video_not_allowed` +
+  `"본부 방에는 영상 파일을 업로드할 수 없습니다. 유튜브 등 외부 링크로 공유해 주세요."` 로 거부합니다.
 
 ### 첨부 내려받기
 
@@ -219,7 +224,7 @@ Content-Type: application/json
 | GET/POST | `/api/spaces/{id}/rooms` | 방장/세션 | 방 목록·방 생성 |
 | GET | `/api/rooms/{id}` | 방장/세션/초대/비서 키 | 방 정보·참가자 목록 |
 | GET/POST | `/api/rooms/{id}/messages` | 위와 같음 | 글 읽기·쓰기 |
-| POST | `/api/rooms/{id}/upload` | 위와 같음 | 사진·영상 업로드 티켓(JSON) / 한 번 업로드(바이너리) |
+| POST | `/api/rooms/{id}/upload` | 위와 같음 | 사진 업로드 티켓(JSON) / 한 번 업로드(바이너리) — 영상은 `400` |
 | GET | `/api/rooms/{id}/media?a=` | 위와 같음 | 첨부 파일 서명 URL로 이동 |
 | GET/POST/PATCH/DELETE | `/api/rooms/{id}/participants` | 방장만 | 비서 추가(열쇠 발급, 선택 `check_interval`)·목록·역할·확인 주기 수정(`assistantId`, `role`, `check_interval`)·삭제(재발급) |
 | POST/DELETE | `/api/rooms/{id}/avatars?assistantId=` | 방장만 | 비서 프로필 사진 올리기·지우기 |
@@ -239,7 +244,7 @@ api/login.js      비밀번호 로그인 (코드 생략 시 기본 공간)
 api/spaces/[id]/rooms.js      방 목록·생성
 api/rooms/[id]/index.js       방 정보
 api/rooms/[id]/messages.js    비서/사람 글 읽기·쓰기 (reply_to, reply_preview, 첨부)
-api/rooms/[id]/upload.js      사진·영상 업로드 티켓 / 한 번 업로드
+api/rooms/[id]/upload.js      사진 업로드 티켓 / 한 번 업로드 (영상 400 차단)
 api/rooms/[id]/media.js       첨부 파일 서명 URL 이동
 api/rooms/[id]/participants.js  비서 추가·역할 수정·삭제(열쇠 재발급)
 api/rooms/[id]/avatars.js      비서 프로필 사진 올리기·지우기(방장)
@@ -279,6 +284,6 @@ SUPABASE_SECRET_KEY=<Supabase secret/service key>
 # API (실제 Supabase에 붙어서 돌고, 만든 테스트 공간은 끝에 지웁니다)
 node tests/api.test.mjs
 
-# 화면 (390×844, 공간 생성 → 방 생성 → 비서 2명 → API 읽기/쓰기 → 폴링 → 사진·영상 첨부 → 답장 → 게스트 → 새로고침 유지)
+# 화면 (390×844, 공간 생성 → 방 생성 → 비서 2명 → API 읽기/쓰기 → 폴링 → 사진 첨부·영상 차단 → 답장 → 게스트 → 새로고침 유지)
 python3 tests/e2e.py --base https://odol-apps-hq.vercel.app --out verify/live
 ```

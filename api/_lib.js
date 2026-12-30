@@ -9,6 +9,11 @@ const SB_BUCKET = process.env.HQ_MEDIA_BUCKET || 'mailbox-media';
 const MEDIA_MAX_BYTES = Number(process.env.HQ_MEDIA_MAX_BYTES || 52428800); // 50MB
 const MEDIA_MAX_FILES = 5;
 
+// 2026-12-30 영상 업로드 전면 차단 — Supabase 무료 Cached Egress 초과(영상 42개 재다운로드) 재발 방지.
+// 첨부는 사진만 허용하고 영상은 거부한다. 영상 공유는 유튜브 등 외부 링크로.
+const VIDEO_BLOCKED_MESSAGE = '본부 방에는 영상 파일을 업로드할 수 없습니다. 유튜브 등 외부 링크로 공유해 주세요.';
+const VIDEO_EXT_RE = /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpg|mpeg|3gp|ogv)$/i;
+
 const MEDIA_TYPES = {
   'image/jpeg': { kind: 'image', ext: 'jpg' },
   'image/jpg': { kind: 'image', ext: 'jpg' },
@@ -17,12 +22,8 @@ const MEDIA_TYPES = {
   'image/gif': { kind: 'image', ext: 'gif' },
   'image/heic': { kind: 'image', ext: 'heic' },
   'image/heif': { kind: 'image', ext: 'heif' },
-  'video/mp4': { kind: 'video', ext: 'mp4' },
-  'video/quicktime': { kind: 'video', ext: 'mov' },
-  'video/webm': { kind: 'video', ext: 'webm' },
-  'video/x-m4v': { kind: 'video', ext: 'm4v' },
 };
-const MEDIA_FILE_RE = /^[a-z0-9-]{8,64}\.(jpg|jpeg|png|webp|gif|heic|heif|mp4|mov|webm|m4v)$/i;
+const MEDIA_FILE_RE = /^[a-z0-9-]{8,64}\.(jpg|jpeg|png|webp|gif|heic|heif)$/i;
 
 // 비서 프로필 사진 — 방 폴더 아래 avatars/ 에만 두고, PNG·JPG·WebP 만 받는다.
 const AVATAR_MAX_BYTES = Number(process.env.HQ_AVATAR_MAX_BYTES || 4194304); // 4MB (Vercel 본문 한도 4.5MB 이내)
@@ -120,6 +121,23 @@ function mediaType(value) {
   const raw = String(value || '').split(';')[0].trim().toLowerCase();
   const type = raw === 'image/jpg' ? 'image/jpeg' : raw;
   return MEDIA_TYPES[type] ? type : '';
+}
+
+/** video/* MIME 인지. */
+function isVideoType(value) {
+  return /^video\//i.test(String(value || '').split(';')[0].trim());
+}
+
+/** .mp4·.mov·.webm·.mkv·.avi·.m4v 등 영상 확장자인지. */
+function isVideoFilename(value) {
+  return VIDEO_EXT_RE.test(String(value == null ? '' : value).trim());
+}
+
+/** 영상 MIME 이거나 영상 확장자면 400 video_not_allowed 로 막는다. */
+function rejectVideo({ type, filename } = {}) {
+  if (isVideoType(type) || isVideoFilename(filename)) {
+    throw new ApiError(400, 'video_not_allowed', VIDEO_BLOCKED_MESSAGE);
+  }
 }
 
 function mediaKind(type) {
@@ -481,6 +499,10 @@ module.exports = {
   SB_BUCKET,
   MEDIA_MAX_BYTES,
   MEDIA_MAX_FILES,
+  VIDEO_BLOCKED_MESSAGE,
+  isVideoType,
+  isVideoFilename,
+  rejectVideo,
   mediaType,
   mediaKind,
   mediaExt,

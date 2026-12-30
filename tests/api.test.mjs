@@ -658,7 +658,48 @@ try {
 
   const badType = await call(`/api/rooms/${roomId}/upload`, { method: 'POST', token: ownerToken, body: { filename: 'a.txt', content_type: 'text/plain', size: 10 } });
   assert.equal(badType.status, 400);
-  ok('사진·영상이 아닌 업로드 400');
+  ok('사진이 아닌 업로드 400');
+
+  // 2026-12-30 영상 업로드 전면 차단 — MIME·확장자 모두 같은 안내로 400
+  const VIDEO_BLOCKED = '본부 방에는 영상 파일을 업로드할 수 없습니다. 유튜브 등 외부 링크로 공유해 주세요.';
+  for (const body of [
+    { filename: 'clip.mp4', content_type: 'video/mp4', size: 1000 },
+    { filename: 'clip.mov', content_type: 'video/quicktime', size: 1000 },
+    { filename: 'clip.webm', content_type: 'video/webm', size: 1000 },
+    { filename: 'clip.m4v', content_type: 'video/x-m4v', size: 1000 },
+    { filename: 'clip.mkv', content_type: 'video/x-matroska', size: 1000 },
+    { filename: 'clip.avi', content_type: 'application/octet-stream', size: 1000 },
+    { filename: 'clip.mp4', content_type: 'image/png', size: 1000 },
+  ]) {
+    const res = await call(`/api/rooms/${roomId}/upload`, { method: 'POST', token: ownerToken, body });
+    assert.equal(res.status, 400, `${body.filename} ${body.content_type}`);
+    assert.equal(res.data.error, 'video_not_allowed');
+    assert.equal(res.data.message, VIDEO_BLOCKED);
+  }
+  ok('영상 업로드 티켓 400 (video/* · 영상 확장자 전부 거부)');
+
+  for (const [name, type] of [['clip.mp4', 'video/mp4'], ['clip.mov', 'video/quicktime'], ['clip.mp4', 'image/png'], ['clip.avi', 'image/jpeg']]) {
+    const res = await fetch(`${BASE}/api/rooms/${roomId}/upload?filename=${encodeURIComponent(name)}`, {
+      method: 'POST', headers: { 'Content-Type': type, 'X-Mailbox-Key': a1.data.key }, body: png,
+    });
+    const data = await res.json();
+    assert.equal(res.status, 400, `${name} ${type}`);
+    assert.equal(data.error, 'video_not_allowed');
+    assert.equal(data.message, VIDEO_BLOCKED);
+  }
+  ok('영상 한 번 업로드(바이너리) 400 — 저장 전 차단');
+
+  for (const att of [
+    { path: `rooms/${roomId}/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mp4`, name: 'clip.mp4', type: 'video/mp4' },
+    { path: `rooms/${roomId}/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mp4`, name: 'clip.mp4', type: 'image/png' },
+    { path: `rooms/${roomId}/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png`, name: 'clip.mov', type: 'video/quicktime' },
+  ]) {
+    const res = await call(`/api/rooms/${roomId}/messages`, { method: 'POST', token: ownerToken, body: { text: '', attachments: [att] } });
+    assert.equal(res.status, 400, JSON.stringify(att));
+    assert.equal(res.data.error, 'video_not_allowed');
+    assert.equal(res.data.message, VIDEO_BLOCKED);
+  }
+  ok('영상 첨부 메시지 400 — 스토리지 조회 전 차단');
 
   const direct = await fetch(`${BASE}/api/rooms/${roomId}/upload?filename=${encodeURIComponent('작은 사진.png')}`, {
     method: 'POST', headers: { 'Content-Type': 'image/png', 'X-Mailbox-Key': a1.data.key }, body: png,
